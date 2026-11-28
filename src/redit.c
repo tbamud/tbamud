@@ -753,11 +753,9 @@ void redit_parse(struct descriptor_data *d, char *arg)
       break;
     case 'x':
     case 'X':
-      if (OLC_ROOM(d)->number == NOWHERE || real_room(OLC_NUM(d)) == NOWHERE) {
-        write_to_output(d,
-            "That room has never been saved -- quit without saving instead.\r\n"
-            "Enter choice : ");
-        OLC_MODE(d) = REDIT_MAIN_MENU;
+      if (real_room(OLC_NUM(d)) == NOWHERE) {
+        write_to_output(d, "That room has never been saved -- quit without saving instead.\r\n");
+        redit_disp_menu(d);
         return;
       }
       /* Delete the room, prompt first. */
@@ -985,10 +983,7 @@ void redit_parse(struct descriptor_data *d, char *arg)
 
   case REDIT_COPY:
     if ((number = real_room(atoi(arg))) != NOWHERE) {
-      int was_new = (OLC_ROOM(d)->number == NOWHERE);
       redit_setup_existing(d, number);
-      if (was_new)
-        OLC_ROOM(d)->number = NOWHERE;
     } else
       write_to_output(d, "That room does not exist.\r\n");
     break;
@@ -997,7 +992,7 @@ void redit_parse(struct descriptor_data *d, char *arg)
     if (*arg == 'y' || *arg == 'Y') {
       room_rnum drnum = real_room(OLC_NUM(d));
 
-      if (OLC_ROOM(d)->number != NOWHERE && drnum != NOWHERE && delete_room(drnum)) {
+      if (drnum != NOWHERE && delete_room(drnum)) {
         write_to_output(d, "Room deleted.\r\n");
         /* Same toggle the save path honours.  save_all() writes the room
          * file and every zone file delete_room() just flagged -- and
@@ -1014,10 +1009,9 @@ void redit_parse(struct descriptor_data *d, char *arg)
         return;
       }
       /* Nothing was deleted, so keep the session open rather than
-       * discarding the builder's unsaved work. Avoid redrawing the menu,
-       * whose exit targets may be stale if another builder shrank world[]. */
-      write_to_output(d, "Couldn't delete the room!\r\nEnter choice : ");
-      OLC_MODE(d) = REDIT_MAIN_MENU;
+       * discarding the builder's unsaved work. */
+      write_to_output(d, "Couldn't delete the room!\r\n");
+      redit_disp_menu(d);
       return;
     } else if (*arg == 'n' || *arg == 'N') {
       redit_disp_menu(d);
