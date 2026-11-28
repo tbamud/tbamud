@@ -172,14 +172,11 @@ test_editor_lifecycle: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                        test_editor_lifecycle.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
-# Link production db.c lookups (real_room, real_mobile, real_object) and
-# oasis_copy.c (do_dig) directly instead of test_stubs.c doubles.
-test_world_editor_delete: $(UNITY_SRC) $(UTILS_SRC) \
+test_world_editor_delete: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                           $(SRCDIR)/constants.c $(SRCDIR)/lists.c \
-                          $(SRCDIR)/db.c $(SRCDIR)/genolc.c \
-                          $(SRCDIR)/genmob.c $(SRCDIR)/genobj.c \
-                          $(SRCDIR)/genwld.c $(SRCDIR)/genzon.c \
-                          $(SRCDIR)/oasis.c $(SRCDIR)/oasis_copy.c \
+                          $(SRCDIR)/genolc.c $(SRCDIR)/genmob.c \
+                          $(SRCDIR)/genobj.c $(SRCDIR)/genwld.c \
+                          $(SRCDIR)/genzon.c $(SRCDIR)/oasis.c \
                           $(SRCDIR)/oasis_delete.c $(SRCDIR)/dg_handler.c \
                           $(SRCDIR)/medit.c $(SRCDIR)/oedit.c \
                           $(SRCDIR)/redit.c test_world_editor_delete.c

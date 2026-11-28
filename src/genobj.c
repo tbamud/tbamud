@@ -436,11 +436,7 @@ int delete_object(obj_rnum rnum)
   struct obj_data *obj, *tmp, *next_obj;
   int shop, j, zone, cmd_no;
 
-#if CIRCLE_UNSIGNED_INDEX
-  if (rnum == NOTHING || !obj_proto || top_of_objt == NOTHING || rnum > top_of_objt)
-#else
-  if (rnum < 0 || !obj_proto || top_of_objt < 0 || rnum > top_of_objt)
-#endif
+  if (rnum == NOTHING || rnum > top_of_objt)
     return NOTHING;
 
   obj = &obj_proto[rnum];
@@ -514,17 +510,9 @@ int delete_object(obj_rnum rnum)
     obj_proto[i].item_number = i;
   }
 
-  if (top_of_objt > 0) {
-    top_of_objt--;
-    RECREATE(obj_index, struct index_data, top_of_objt + 1);
-    RECREATE(obj_proto, struct obj_data, top_of_objt + 1);
-  } else {
-    top_of_objt = NOTHING;
-    free(obj_index);
-    obj_index = NULL;
-    free(obj_proto);
-    obj_proto = NULL;
-  }
+  top_of_objt--;
+  RECREATE(obj_index, struct index_data, top_of_objt + 1);
+  RECREATE(obj_proto, struct obj_data, top_of_objt + 1);
 
   /* Renumber notice boards. */
   for (j = 0; j < NUM_OF_BOARDS; j++)

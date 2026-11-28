@@ -308,22 +308,19 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     endif()
     add_test(NAME test_genolc_savers COMMAND test_genolc_savers)
 
-    # Link production db.c lookups (real_room, real_mobile, real_object) and
-    # oasis_copy.c (do_dig) directly instead of test_stubs.c doubles.
     add_executable(test_world_editor_delete
         ${UNITY_SRC}
+        ${STUBS_SRC}
         ${MUD_SRCDIR}/utils.c
         ${MUD_SRCDIR}/random.c
         ${MUD_SRCDIR}/constants.c
         ${MUD_SRCDIR}/lists.c
-        ${MUD_SRCDIR}/db.c
         ${MUD_SRCDIR}/genolc.c
         ${MUD_SRCDIR}/genmob.c
         ${MUD_SRCDIR}/genobj.c
         ${MUD_SRCDIR}/genwld.c
         ${MUD_SRCDIR}/genzon.c
         ${MUD_SRCDIR}/oasis.c
-        ${MUD_SRCDIR}/oasis_copy.c
         ${MUD_SRCDIR}/oasis_delete.c
         ${MUD_SRCDIR}/dg_handler.c
         ${MUD_SRCDIR}/medit.c
@@ -338,9 +335,6 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_world_editor_delete APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
     else()
         set_property(TARGET test_world_editor_delete APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
-    endif()
-    if(CRYPT_LIBRARY)
-        target_link_libraries(test_world_editor_delete PRIVATE ${CRYPT_LIBRARY})
     endif()
     add_test(NAME test_world_editor_delete COMMAND test_world_editor_delete)
 

@@ -146,9 +146,9 @@ int delete_mobile(mob_rnum refpt)
   zone_rnum zone;
 
 #if CIRCLE_UNSIGNED_INDEX
-  if (refpt == NOBODY || !mob_proto || top_of_mobt == NOBODY || refpt > top_of_mobt) {
+  if (refpt == NOBODY || refpt > top_of_mobt) {
 #else
-  if (refpt < 0 || !mob_proto || top_of_mobt < 0 || refpt > top_of_mobt) {
+  if (refpt < 0 || refpt > top_of_mobt) {
 #endif
     log("SYSERR: GenOLC: delete_mobile: Invalid rnum %d.", refpt);
     return NOBODY;
@@ -183,17 +183,9 @@ int delete_mobile(mob_rnum refpt)
     mob_proto[counter].nr--;
   }
 
-  if (top_of_mobt > 0) {
-    top_of_mobt--;
-    RECREATE(mob_index, struct index_data, top_of_mobt + 1);
-    RECREATE(mob_proto, struct char_data, top_of_mobt + 1);
-  } else {
-    top_of_mobt = NOBODY;
-    free(mob_index);
-    mob_index = NULL;
-    free(mob_proto);
-    mob_proto = NULL;
-  }
+  top_of_mobt--;
+  RECREATE(mob_index, struct index_data, top_of_mobt + 1);
+  RECREATE(mob_proto, struct char_data, top_of_mobt + 1);
 
   /* Update live mobile rnums.  A PC, and any mob with no prototype,
    * carries NOBODY (the unsigned index maximum); it must not be touched,
