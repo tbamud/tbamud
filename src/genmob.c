@@ -28,12 +28,6 @@ int add_mobile(struct char_data *mob, mob_vnum vnum)
   struct char_data *live_mob;
 
   if ((rnum = real_mobile(vnum)) != NOBODY) {
-    /* Keep the prototype's own rnum rather than copying whatever rnum the
-     * working copy brought along from W) Copy or an earlier table layout.
-     * Setting it before copy_mobile() also keeps check_mobile_strings()
-     * indexing the real prototype instead of a stale rnum or NOBODY. */
-    mob->nr = rnum;
-
     /* Copy over the mobile and free() the old strings. */
     copy_mobile(&mob_proto[rnum], mob);
 
@@ -152,9 +146,9 @@ int delete_mobile(mob_rnum refpt)
   zone_rnum zone;
 
 #if CIRCLE_UNSIGNED_INDEX
-  if (refpt == NOBODY || refpt > top_of_mobt) {
+  if (refpt == NOBODY || !mob_proto || top_of_mobt == NOBODY || refpt > top_of_mobt) {
 #else
-  if (refpt < 0 || refpt > top_of_mobt) {
+  if (refpt < 0 || !mob_proto || top_of_mobt < 0 || refpt > top_of_mobt) {
 #endif
     log("SYSERR: GenOLC: delete_mobile: Invalid rnum %d.", refpt);
     return NOBODY;
@@ -189,9 +183,17 @@ int delete_mobile(mob_rnum refpt)
     mob_proto[counter].nr--;
   }
 
-  top_of_mobt--;
-  RECREATE(mob_index, struct index_data, top_of_mobt + 1);
-  RECREATE(mob_proto, struct char_data, top_of_mobt + 1);
+  if (top_of_mobt > 0) {
+    top_of_mobt--;
+    RECREATE(mob_index, struct index_data, top_of_mobt + 1);
+    RECREATE(mob_proto, struct char_data, top_of_mobt + 1);
+  } else {
+    top_of_mobt = NOBODY;
+    free(mob_index);
+    mob_index = NULL;
+    free(mob_proto);
+    mob_proto = NULL;
+  }
 
   /* Update live mobile rnums.  A PC, and any mob with no prototype,
    * carries NOBODY (the unsigned index maximum); it must not be touched,
@@ -299,16 +301,8 @@ int free_mobile(struct char_data *mob)
   if (mob == NULL)
     return FALSE;
 
-  /* Non-prototyped mobile, or one whose cached prototype rnum is no longer
-   * valid (for example after another editor deletes a mobile and shrinks
-   * mob_proto[]). */
-#if CIRCLE_UNSIGNED_INDEX
-  if ((i = GET_MOB_RNUM(mob)) == NOBODY || !mob_proto ||
-      top_of_mobt == NOBODY || i > top_of_mobt) {
-#else
-  if ((i = GET_MOB_RNUM(mob)) < 0 || !mob_proto ||
-      top_of_mobt < 0 || i > top_of_mobt) {
-#endif
+  /* Non-prototyped mobile.  Also known as new mobiles. */
+  if ((i = GET_MOB_RNUM(mob)) == NOBODY) {
     free_mobile_strings(mob);
     /* free script proto list */
     free_proto_script(mob, MOB_TRIGGER);

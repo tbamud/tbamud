@@ -3979,6 +3979,14 @@ mob_rnum real_mobile(mob_vnum vnum)
 {
   mob_rnum bot, top, mid;
 
+#if CIRCLE_UNSIGNED_INDEX
+  if (!mob_index || top_of_mobt == NOBODY)
+    return (NOBODY);
+#else
+  if (!mob_index || top_of_mobt < 0)
+    return (NOBODY);
+#endif
+
   bot = 0;
   top = top_of_mobt;
 
@@ -4004,6 +4012,14 @@ mob_rnum real_mobile(mob_vnum vnum)
 obj_rnum real_object(obj_vnum vnum)
 {
   obj_rnum bot, top, mid;
+
+#if CIRCLE_UNSIGNED_INDEX
+  if (!obj_index || top_of_objt == NOTHING)
+    return (NOTHING);
+#else
+  if (!obj_index || top_of_objt < 0)
+    return (NOTHING);
+#endif
 
   bot = 0;
   top = top_of_objt;

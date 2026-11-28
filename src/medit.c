@@ -38,6 +38,7 @@ static bool medit_illegal_mob_flag(int fl);
 static int  medit_get_mob_flag_by_number(int num);
 static void medit_disp_mob_flags(struct descriptor_data *d);
 static void medit_disp_aff_flags(struct descriptor_data *d);
+static void medit_disp_menu_msg(struct descriptor_data *d, const char *msg);
 static void medit_disp_menu(struct descriptor_data *d);
 
 /*  utility functions */
@@ -166,8 +167,10 @@ ACMD(do_oasis_medit)
      existing mobile. */
   if ((real_num = real_mobile(number)) == NOBODY)
     medit_setup_new(d);
-  else
+  else {
+    OLC_EXISTED(d) = TRUE;
     medit_setup_existing(d, real_num);
+  }
 
   medit_disp_menu(d);
   STATE(d) = CON_MEDIT;
@@ -430,8 +433,9 @@ static void medit_disp_aff_flags(struct descriptor_data *d)
                           cyn, flags, nrm);
 }
 
-/* Display main menu. */
-static void medit_disp_menu(struct descriptor_data *d)
+/* Display main menu, with an optional message shown after clear_screen()
+ * and before the input prompt so PRF_CLS does not erase it. */
+static void medit_disp_menu_msg(struct descriptor_data *d, const char *msg)
 {
   struct char_data *mob;
   char flags[MAX_STRING_LENGTH], flag2[MAX_STRING_LENGTH];
@@ -467,8 +471,7 @@ static void medit_disp_menu(struct descriptor_data *d)
           "%sS%s) Script    : %s%s\r\n"
           "%sW%s) Copy mob\r\n"
 	  "%sX%s) Delete mob\r\n"
-	  "%sQ%s) Quit\r\n"
-	  "Enter choice : ",
+	  "%sQ%s) Quit\r\n",
 
 	  grn, nrm, yel, position_types[(int)GET_POS(mob)],
 	  grn, nrm, yel, position_types[(int)GET_DEFAULT_POS(mob)],
@@ -482,7 +485,16 @@ static void medit_disp_menu(struct descriptor_data *d)
 	  grn, nrm
 	  );
 
+  if (msg && *msg)
+    write_to_output(d, "%s", msg);
+  write_to_output(d, "Enter choice : ");
+
   OLC_MODE(d) = MEDIT_MAIN_MENU;
+}
+
+static void medit_disp_menu(struct descriptor_data *d)
+{
+  medit_disp_menu_msg(d, NULL);
 }
 
 /* Display main menu. */
@@ -672,9 +684,14 @@ void medit_parse(struct descriptor_data *d, char *arg)
       return;
     case 'x':
     case 'X':
+      if (!OLC_EXISTED(d)) {
+        medit_disp_menu_msg(d, real_mobile(OLC_NUM(d)) == NOBODY
+          ? "That mobile has never been saved -- quit without saving instead.\r\n"
+          : "That mobile did not exist when you opened this editor; it will not be deleted.\r\n");
+        return;
+      }
       if (real_mobile(OLC_NUM(d)) == NOBODY) {
-        write_to_output(d, "That mobile has never been saved -- quit without saving instead.\r\n");
-        medit_disp_menu(d);
+        medit_disp_menu_msg(d, "That mobile is no longer in the world -- quit without saving instead.\r\n");
         return;
       }
       write_to_output(d, "Are you sure you want to delete mobile %d? ", OLC_NUM(d));
@@ -1110,24 +1127,10 @@ void medit_parse(struct descriptor_data *d, char *arg)
     if (*arg == 'y' || *arg == 'Y') {
       mob_rnum drnum = real_mobile(OLC_NUM(d));
 
-      if (drnum != NOBODY && delete_mobile(drnum) != NOBODY) {
-        struct descriptor_data *dsc;
-
-        /* The working copy owns its strings. Deleting a mobile shrinks
-         * mob_proto[], so clear this copy's cached rnum and keep any other
-         * open medit sessions' cached rnums aligned before cleanup frees
-         * them. */
+      if (OLC_EXISTED(d) && drnum != NOBODY && delete_mobile(drnum) != NOBODY) {
+        /* The working copy owns its strings. Deleting a mobile can change
+         * prototype indexes before cleanup frees the copy. */
         GET_MOB_RNUM(OLC_MOB(d)) = NOBODY;
-        for (dsc = descriptor_list; dsc; dsc = dsc->next) {
-          if (dsc != d && STATE(dsc) == CON_MEDIT && dsc->olc && OLC_MOB(dsc)) {
-            mob_rnum mr = GET_MOB_RNUM(OLC_MOB(dsc));
-            if (mr == drnum)
-              GET_MOB_RNUM(OLC_MOB(dsc)) = NOBODY;
-            else if (mr != NOBODY && mr > drnum)
-              GET_MOB_RNUM(OLC_MOB(dsc))--;
-          }
-        }
-
         write_to_output(d, "Mobile deleted.\r\n");
         /* save_all() writes the mob file and every zone file the
          * delete just flagged -- and whatever else is on the save list,
@@ -1144,8 +1147,7 @@ void medit_parse(struct descriptor_data *d, char *arg)
       }
       /* Nothing was deleted, so keep the session open rather than
        * discarding the builder's unsaved work. */
-      write_to_output(d, "Couldn't delete the mobile!\r\n");
-      medit_disp_menu(d);
+      medit_disp_menu_msg(d, "Couldn't delete the mobile!\r\n");
       return;
     } else if (*arg == 'n' || *arg == 'N') {
       medit_disp_menu(d);

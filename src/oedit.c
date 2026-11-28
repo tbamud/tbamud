@@ -41,6 +41,7 @@ static void oedit_disp_val4_menu(struct descriptor_data *d);
 static void oedit_disp_type_menu(struct descriptor_data *d);
 static void oedit_disp_extra_menu(struct descriptor_data *d);
 static void oedit_disp_wear_menu(struct descriptor_data *d);
+static void oedit_disp_menu_msg(struct descriptor_data *d, const char *msg);
 static void oedit_disp_menu(struct descriptor_data *d);
 static void oedit_disp_perm_menu(struct descriptor_data *d);
 static int oedit_save_to_disk(int zone_num);
@@ -175,9 +176,10 @@ ACMD(do_oasis_oedit)
   OLC_NUM(d) = number;
 
   /* If a new object, setup new, otherwise setup the existing object. */
-  if ((real_num = real_object(number)) != NOTHING)
+  if ((real_num = real_object(number)) != NOTHING) {
+    OLC_EXISTED(d) = TRUE;
     oedit_setup_existing(d, real_num);
-  else
+  } else
     oedit_setup_new(d);
 
   oedit_disp_menu(d);
@@ -642,8 +644,9 @@ static void oedit_disp_wear_menu(struct descriptor_data *d)
 	  "Enter wear flag, 0 to quit : ", cyn, bits, nrm);
 }
 
-/* Display main menu. */
-static void oedit_disp_menu(struct descriptor_data *d)
+/* Display main menu, with an optional message shown after clear_screen()
+ * and before the input prompt so PRF_CLS does not erase it. */
+static void oedit_disp_menu_msg(struct descriptor_data *d, const char *msg)
 {
   char buf1[MAX_STRING_LENGTH];
   char buf2[MAX_STRING_LENGTH];
@@ -693,8 +696,7 @@ static void oedit_disp_menu(struct descriptor_data *d)
 	  "%sS%s) Script      : %s%s\r\n"
           "%sW%s) Copy object\r\n"
           "%sX%s) Delete object\r\n"
-	  "%sQ%s) Quit\r\n"
-	  "Enter choice : ",
+	  "%sQ%s) Quit\r\n",
 
 	  grn, nrm, cyn, buf1,
 	  grn, nrm, cyn, GET_OBJ_WEIGHT(obj),
@@ -713,7 +715,17 @@ static void oedit_disp_menu(struct descriptor_data *d)
 	  grn, nrm,
           grn, nrm
   );
+
+  if (msg && *msg)
+    write_to_output(d, "%s", msg);
+  write_to_output(d, "Enter choice : ");
+
   OLC_MODE(d) = OEDIT_MAIN_MENU;
+}
+
+static void oedit_disp_menu(struct descriptor_data *d)
+{
+  oedit_disp_menu_msg(d, NULL);
 }
 
 /* main loop (of sorts).. basically interpreter throws all input to here. */
@@ -868,9 +880,14 @@ void oedit_parse(struct descriptor_data *d, char *arg)
       break;
     case 'x':
     case 'X':
+      if (!OLC_EXISTED(d)) {
+        oedit_disp_menu_msg(d, real_object(OLC_NUM(d)) == NOTHING
+          ? "That object has never been saved -- quit without saving instead.\r\n"
+          : "That object did not exist when you opened this editor; it will not be deleted.\r\n");
+        return;
+      }
       if (real_object(OLC_NUM(d)) == NOTHING) {
-        write_to_output(d, "That object has never been saved -- quit without saving instead.\r\n");
-        oedit_disp_menu(d);
+        oedit_disp_menu_msg(d, "That object is no longer in the world -- quit without saving instead.\r\n");
         return;
       }
       write_to_output(d, "Are you sure you want to delete object %d? ", OLC_NUM(d));
@@ -1228,7 +1245,7 @@ void oedit_parse(struct descriptor_data *d, char *arg)
     if (*arg == 'y' || *arg == 'Y') {
       obj_rnum drnum = real_object(OLC_NUM(d));
 
-      if (drnum != NOTHING && delete_object(drnum) != NOTHING) {
+      if (OLC_EXISTED(d) && drnum != NOTHING && delete_object(drnum) != NOTHING) {
         write_to_output(d, "Object deleted.\r\n");
         /* save_all() writes the object file and every zone file the
          * delete just flagged -- and whatever else is on the save list,
@@ -1246,8 +1263,7 @@ void oedit_parse(struct descriptor_data *d, char *arg)
       } else {
         /* Nothing was deleted, so keep the session open rather than
          * discarding the builder's unsaved work. */
-        write_to_output(d, "Couldn't delete the object!\r\n");
-        oedit_disp_menu(d);
+        oedit_disp_menu_msg(d, "Couldn't delete the object!\r\n");
       }
     } else if (*arg == 'n' || *arg == 'N') {
       oedit_disp_menu(d);

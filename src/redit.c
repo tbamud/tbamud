@@ -29,6 +29,7 @@ static void redit_disp_exit_menu(struct descriptor_data *d);
 static void redit_disp_exit_flag_menu(struct descriptor_data *d);
 static void redit_disp_flag_menu(struct descriptor_data *d);
 static void redit_disp_sector_menu(struct descriptor_data *d);
+static void redit_disp_menu_msg(struct descriptor_data *d, const char *msg);
 static void redit_disp_menu(struct descriptor_data *d);
 
 /* Utils and exported functions. */
@@ -147,9 +148,10 @@ ACMD(do_oasis_redit)
 
   OLC_NUM(d) = number;
 
-  if ((real_num = real_room(number)) != NOWHERE)
+  if ((real_num = real_room(number)) != NOWHERE) {
+    OLC_EXISTED(d) = TRUE;
     redit_setup_existing(d, real_num);
-  else
+  } else
     redit_setup_new(d);
 
   redit_disp_menu(d);
@@ -500,8 +502,9 @@ static void redit_disp_sector_menu(struct descriptor_data *d)
   OLC_MODE(d) = REDIT_SECTOR;
 }
 
-/* The main menu. */
-static void redit_disp_menu(struct descriptor_data *d)
+/* Display main menu, with an optional message shown after clear_screen()
+ * and before the input prompt so PRF_CLS does not erase it. */
+static void redit_disp_menu_msg(struct descriptor_data *d, const char *msg)
 {
   char buf1[MAX_STRING_LENGTH];
   char buf2[MAX_STRING_LENGTH];
@@ -584,8 +587,7 @@ static void redit_disp_menu(struct descriptor_data *d)
       "%sS%s) Script      : %s%s\r\n"
        "%sW%s) Copy Room\r\n"
       "%sX%s) Delete Room\r\n"
-      "%sQ%s) Quit\r\n"
-      "Enter choice : ",
+      "%sQ%s) Quit\r\n",
       grn, nrm, cyn,
       room->dir_option[UP] && room->dir_option[UP]->to_room != NOWHERE ?
       world[room->dir_option[UP]->to_room].number : -1,
@@ -599,7 +601,16 @@ static void redit_disp_menu(struct descriptor_data *d)
       grn, nrm
       );
 
+  if (msg && *msg)
+    write_to_output(d, "%s", msg);
+  write_to_output(d, "Enter choice : ");
+
   OLC_MODE(d) = REDIT_MAIN_MENU;
+}
+
+static void redit_disp_menu(struct descriptor_data *d)
+{
+  redit_disp_menu_msg(d, NULL);
 }
 
 /* The main loop*/
@@ -753,9 +764,14 @@ void redit_parse(struct descriptor_data *d, char *arg)
       break;
     case 'x':
     case 'X':
+      if (!OLC_EXISTED(d)) {
+        redit_disp_menu_msg(d, real_room(OLC_NUM(d)) == NOWHERE
+          ? "That room has never been saved -- quit without saving instead.\r\n"
+          : "That room did not exist when you opened this editor; it will not be deleted.\r\n");
+        return;
+      }
       if (real_room(OLC_NUM(d)) == NOWHERE) {
-        write_to_output(d, "That room has never been saved -- quit without saving instead.\r\n");
-        redit_disp_menu(d);
+        redit_disp_menu_msg(d, "That room is no longer in the world -- quit without saving instead.\r\n");
         return;
       }
       /* Delete the room, prompt first. */
@@ -992,7 +1008,7 @@ void redit_parse(struct descriptor_data *d, char *arg)
     if (*arg == 'y' || *arg == 'Y') {
       room_rnum drnum = real_room(OLC_NUM(d));
 
-      if (drnum != NOWHERE && delete_room(drnum)) {
+      if (OLC_EXISTED(d) && drnum != NOWHERE && delete_room(drnum)) {
         write_to_output(d, "Room deleted.\r\n");
         /* Same toggle the save path honours.  save_all() writes the room
          * file and every zone file delete_room() just flagged -- and
@@ -1010,8 +1026,7 @@ void redit_parse(struct descriptor_data *d, char *arg)
       }
       /* Nothing was deleted, so keep the session open rather than
        * discarding the builder's unsaved work. */
-      write_to_output(d, "Couldn't delete the room!\r\n");
-      redit_disp_menu(d);
+      redit_disp_menu_msg(d, "Couldn't delete the room!\r\n");
       return;
     } else if (*arg == 'n' || *arg == 'N') {
       redit_disp_menu(d);
