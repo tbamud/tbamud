@@ -341,6 +341,23 @@ static void feed_medit(struct descriptor_data *d, const char *input)
   medit_parse(d, buf);
 }
 
+/* Create a room through the same redit_save_internally() path used by
+ * do_dig() and buildwalk(), without pulling oasis_copy.c into the test link. */
+static void create_room_as_other_builder(struct descriptor_data *d, room_vnum vnum, const char *name)
+{
+  CREATE(d->olc, struct oasis_olc_data, 1);
+  OLC_ZNUM(d) = real_zone_by_thing(vnum);
+  OLC_NUM(d) = vnum;
+  CREATE(OLC_ROOM(d), struct room_data, 1);
+  OLC_ROOM(d)->name = strdup(name);
+  OLC_ROOM(d)->description = strdup("A newly dug room.\r\n");
+  OLC_ROOM(d)->zone = OLC_ZNUM(d);
+  OLC_ROOM(d)->number = NOWHERE;
+  redit_save_internally(d);
+  OLC_VAL(d) = 0;
+  cleanup_olc(d, CLEANUP_ALL);
+}
+
 static void read_log(char *buf, size_t cap)
 {
   size_t n;
@@ -675,6 +692,102 @@ static void test_failed_delete_keeps_session_open_and_no_syserr(void)
   TEST_ASSERT_NULL_MESSAGE(strstr(logbuf, "SYSERR"), logbuf);
 }
 
+/* 7. Unsaved redit refuses X even if another builder creates that vnum
+ *    (with or without W) Copy), preserving pre-PR behavior. */
+static void test_unsaved_redit_cannot_delete_room_created_by_another_builder(void)
+{
+  struct descriptor_data *da = make_builder("BuilderA");
+  struct descriptor_data *db = make_builder("BuilderB");
+  struct descriptor_data *dc = make_builder("BuilderC");
+  room_rnum rnum;
+
+  /* Without W) Copy: open unsaved vnum, another builder creates it, press X. */
+  open_redit(da, 3050);
+  create_room_as_other_builder(db, 3050, "Dug Room 3050");
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOWHERE, real_room(3050));
+
+  clear_output();
+  feed_redit(da, "x");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "never been saved"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Enter choice : "));
+  TEST_ASSERT_NOT_NULL(da->olc);
+  TEST_ASSERT_EQUAL_INT(REDIT_MAIN_MENU, OLC_MODE(da));
+  rnum = real_room(3050);
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOWHERE, rnum);
+  TEST_ASSERT_EQUAL_STRING("Dug Room 3050", world[rnum].name);
+
+  /* With W) Copy into an unsaved vnum: number stays NOWHERE, X still refuses. */
+  open_redit(dc, 3051);
+  feed_redit(dc, "w");
+  feed_redit(dc, "3001");
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, OLC_ROOM(dc)->number);
+  create_room_as_other_builder(db, 3051, "Dug Room 3051");
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOWHERE, real_room(3051));
+
+  clear_output();
+  feed_redit(dc, "x");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "never been saved"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Enter choice : "));
+  TEST_ASSERT_NOT_NULL(dc->olc);
+  TEST_ASSERT_EQUAL_INT(REDIT_MAIN_MENU, OLC_MODE(dc));
+  rnum = real_room(3051);
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOWHERE, rnum);
+  TEST_ASSERT_EQUAL_STRING("Dug Room 3051", world[rnum].name);
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOWHERE, real_room(3001));
+}
+
+/* 8. Refusing redit deletion (unsaved X or failed Y) restores REDIT_MAIN_MENU
+ *    directly without redrawing stale exits past a shrunken world[]. */
+static void test_redit_delete_refusal_skips_stale_exit_redraw(void)
+{
+  struct descriptor_data *da = make_builder("UnsavedBuilder");
+  struct descriptor_data *db = make_builder("VoidBuilder");
+
+  /* Unsaved room with exit to top_of_world (room 3002). */
+  open_redit(da, 3050);
+  feed_redit(da, "5");
+  feed_redit(da, "1");
+  feed_redit(da, "3002");
+  feed_redit(da, "0");
+  TEST_ASSERT_NOT_NULL(OLC_ROOM(da)->dir_option[NORTH]);
+  TEST_ASSERT_EQUAL_UINT16(top_of_world, OLC_ROOM(da)->dir_option[NORTH]->to_room);
+
+  /* Another builder deletes a lower room; da's cached exit rnum is now OOB. */
+  TEST_ASSERT_TRUE(delete_room(real_room(3000)));
+  TEST_ASSERT_TRUE(OLC_ROOM(da)->dir_option[NORTH]->to_room > top_of_world);
+
+  clear_output();
+  feed_redit(da, "x");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "never been saved"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Enter choice : "));
+  TEST_ASSERT_NOT_NULL(da->olc);
+  TEST_ASSERT_EQUAL_INT(REDIT_MAIN_MENU, OLC_MODE(da));
+
+  /* Existing room 0 (The Void) with exit to new top_of_world (room 3002). */
+  open_redit(db, 0);
+  feed_redit(db, "5");
+  feed_redit(db, "1");
+  feed_redit(db, "3002");
+  feed_redit(db, "0");
+  TEST_ASSERT_NOT_NULL(OLC_ROOM(db)->dir_option[NORTH]);
+  TEST_ASSERT_EQUAL_UINT16(top_of_world, OLC_ROOM(db)->dir_option[NORTH]->to_room);
+
+  /* Another builder deletes room 3001; db's cached exit rnum is now OOB. */
+  TEST_ASSERT_TRUE(delete_room(real_room(3001)));
+  TEST_ASSERT_TRUE(OLC_ROOM(db)->dir_option[NORTH]->to_room > top_of_world);
+
+  clear_output();
+  feed_redit(db, "x");
+  TEST_ASSERT_EQUAL_INT(REDIT_DELETE, OLC_MODE(db));
+  clear_output();
+  feed_redit(db, "y");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Couldn't delete the room!"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Enter choice : "));
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_EQUAL_INT(REDIT_MAIN_MENU, OLC_MODE(db));
+  TEST_ASSERT_EQUAL_INT(CON_REDIT, STATE(db));
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -684,5 +797,7 @@ int main(void)
   RUN_TEST(test_medit_delete_after_copy_targets_edited_mobile);
   RUN_TEST(test_unsaved_records_refuse_delete_upfront);
   RUN_TEST(test_failed_delete_keeps_session_open_and_no_syserr);
+  RUN_TEST(test_unsaved_redit_cannot_delete_room_created_by_another_builder);
+  RUN_TEST(test_redit_delete_refusal_skips_stale_exit_redraw);
   return UNITY_END();
 }
