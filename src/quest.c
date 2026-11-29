@@ -315,8 +315,9 @@ void generic_complete_quest(struct char_data *ch)
   struct obj_data *new_obj;
   int happy_qp, happy_gold, happy_exp;
 
-  /* An earlier trigger may have completed this quest, or a builder may
-   * have deleted it while the player was on it. */
+  /* Leave the counter and rewards alone if the player has no active quest
+   * or a builder deleted it while the player was on it. The player can still
+   * use 'quest leave' to clear a deleted quest. */
   if ((rnum = real_quest(vnum)) == NOTHING)
     return;
 
@@ -715,10 +716,13 @@ void autoquest_trigger_check(struct char_data *ch, struct char_data *vict,
         generic_complete_quest(ch);
       break;
     case AQ_MOB_FIND:
-      for (i=world[IN_ROOM(ch)].people; i; i = i->next_in_room)
-        if (IS_NPC(i))
-          if (QST_TARGET(rnum) == GET_MOB_VNUM(i))
-            generic_complete_quest(ch);
+      for (i = world[IN_ROOM(ch)].people; i; i = i->next_in_room) {
+        if (!IS_NPC(i) || QST_TARGET(rnum) != GET_MOB_VNUM(i))
+          continue;
+        generic_complete_quest(ch);
+        if (GET_QUEST(ch) != QST_NUM(rnum))
+          break;
+      }
       break;
     case AQ_MOB_KILL:
       if (!IS_NPC(ch) && IS_NPC(vict) && (ch != vict))
