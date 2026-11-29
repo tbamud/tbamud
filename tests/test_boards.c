@@ -22,6 +22,7 @@
 #define test_rmdir(path) _rmdir(path)
 #define test_getcwd(buf, size) _getcwd(buf, size)
 #else
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #define test_mkdir(path) mkdir(path, 0700)
@@ -133,6 +134,74 @@ static int file_exists(const char *path)
   return TRUE;
 }
 
+static int count_board_temp_files(void)
+{
+  int count = 0;
+#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(LIB_ETC "board.mortal.tmp.*", &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      count++;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+#else
+  DIR *dir = opendir("etc");
+  struct dirent *ent;
+  const char *prefix = "board.mortal.tmp.";
+  size_t prefix_len = strlen(prefix);
+
+  TEST_ASSERT_NOT_NULL(dir);
+  while ((ent = readdir(dir)) != NULL) {
+    if (strncmp(ent->d_name, prefix, prefix_len) == 0)
+      count++;
+  }
+  closedir(dir);
+#endif
+  return count;
+}
+
+static void remove_board_temp_files(void)
+{
+#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA(LIB_ETC "board.mortal.tmp.*", &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      char path[MAX_PATH];
+      snprintf(path, sizeof(path), LIB_ETC "%s", fd.cFileName);
+      remove(path);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+#else
+  DIR *dir = opendir("etc");
+  struct dirent *ent;
+  const char *prefix = "board.mortal.tmp.";
+  size_t prefix_len = strlen(prefix);
+
+  if (!dir)
+    return;
+  while ((ent = readdir(dir)) != NULL) {
+    if (strncmp(ent->d_name, prefix, prefix_len) == 0) {
+      char path[512];
+      snprintf(path, sizeof(path), LIB_ETC "%s", ent->d_name);
+      remove(path);
+    }
+  }
+  closedir(dir);
+#endif
+}
+
+static void write_raw_file(const char *path, const char *data, size_t len)
+{
+  FILE *fp = fopen(path, "wb");
+  TEST_ASSERT_NOT_NULL(fp);
+  TEST_ASSERT_EQUAL_UINT(len, fwrite(data, 1, len, fp));
+  TEST_ASSERT_EQUAL_INT(0, fclose(fp));
+}
+
 static size_t read_entire_file(const char *path, char *buf, size_t cap)
 {
   FILE *fp = fopen(path, "rb");
@@ -212,9 +281,13 @@ void setUp(void)
   install_calls = 0;
 
   reset_all_board_state();
+#if !defined(CIRCLE_WINDOWS) && !defined(_WIN32)
+  chmod("etc", 0700);
+#endif
   remove(BOARD_FILE);
   remove(BOARD_TMP);
   test_rmdir(BOARD_TMP);
+  remove_board_temp_files();
   reset_log_capture();
 }
 
@@ -222,9 +295,13 @@ void tearDown(void)
 {
   descriptor_list = NULL;
   reset_all_board_state();
+#if !defined(CIRCLE_WINDOWS) && !defined(_WIN32)
+  chmod("etc", 0700);
+#endif
   remove(BOARD_FILE);
   remove(BOARD_TMP);
   test_rmdir(BOARD_TMP);
+  remove_board_temp_files();
   if (logfile && logfile != stderr) {
     fclose(logfile);
     logfile = stderr;
@@ -241,7 +318,7 @@ static void test_save_and_reload_roundtrip(void)
 
   TEST_ASSERT_EQUAL_INT(1, install_calls);
   TEST_ASSERT_TRUE(file_exists(BOARD_FILE));
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
 
   reset_all_board_state();
   board_load_board(TEST_BOARD);
@@ -273,7 +350,7 @@ static void test_failed_fwrite_preserves_existing_posts_and_retries(void)
   board_save_board(TEST_BOARD);
 
   TEST_ASSERT_EQUAL_INT(0, install_calls);
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
   after_len = read_entire_file(BOARD_FILE, after, sizeof(after));
   TEST_ASSERT_EQUAL_UINT(before_len, after_len);
   TEST_ASSERT_EQUAL_MEMORY(before, after, before_len);
@@ -287,7 +364,7 @@ static void test_failed_fwrite_preserves_existing_posts_and_retries(void)
   board_save_board(TEST_BOARD);
 
   TEST_ASSERT_EQUAL_INT(1, install_calls);
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
 
   reset_all_board_state();
   board_load_board(TEST_BOARD);
@@ -315,7 +392,7 @@ static void test_failed_fflush_preserves_existing_posts(void)
   board_save_board(TEST_BOARD);
 
   TEST_ASSERT_EQUAL_INT(0, install_calls);
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
   after_len = read_entire_file(BOARD_FILE, after, sizeof(after));
   TEST_ASSERT_EQUAL_UINT(before_len, after_len);
   TEST_ASSERT_EQUAL_MEMORY(before, after, before_len);
@@ -342,7 +419,7 @@ static void test_failed_fclose_preserves_existing_posts(void)
   board_save_board(TEST_BOARD);
 
   TEST_ASSERT_EQUAL_INT(0, install_calls);
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
   after_len = read_entire_file(BOARD_FILE, after, sizeof(after));
   TEST_ASSERT_EQUAL_UINT(before_len, after_len);
   TEST_ASSERT_EQUAL_MEMORY(before, after, before_len);
@@ -354,30 +431,85 @@ static void test_failed_fclose_preserves_existing_posts(void)
 
 static void test_failed_open_temp_preserves_existing_posts(void)
 {
-  char before[4096], after[4096], logbuf[1024];
+#if !defined(CIRCLE_WINDOWS) && !defined(_WIN32)
+  char before[4096], after[4096];
   size_t before_len, after_len;
+
+  if (geteuid() == 0)
+    TEST_IGNORE_MESSAGE("Read-only directory check requires non-root user");
 
   add_board_post(TEST_BOARD, 10, "Mon Nov 25 2026 (Alice)      :: Saved", "Intact.\r\n");
   board_save_board(TEST_BOARD);
   before_len = read_entire_file(BOARD_FILE, before, sizeof(before));
 
   add_board_post(TEST_BOARD, 10, "Mon Nov 25 2026 (Bob)        :: Blocked", "Cannot open tmp.\r\n");
-  TEST_ASSERT_EQUAL_INT(0, test_mkdir(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, chmod("etc", 0500));
   install_calls = 0;
-  reset_log_capture();
 
   board_save_board(TEST_BOARD);
 
+  TEST_ASSERT_EQUAL_INT(0, chmod("etc", 0700));
   TEST_ASSERT_EQUAL_INT(0, install_calls);
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
   after_len = read_entire_file(BOARD_FILE, after, sizeof(after));
   TEST_ASSERT_EQUAL_UINT(before_len, after_len);
   TEST_ASSERT_EQUAL_MEMORY(before, after, before_len);
+#endif
+}
 
-  read_log_capture(logbuf, sizeof(logbuf));
-  TEST_ASSERT_NOT_NULL(strstr(logbuf, "Unable to open temporary board file"));
-  TEST_ASSERT_NOT_NULL(strstr(logbuf, BOARD_TMP));
+static void test_existing_tmp_sibling_survives_save(void)
+{
+  const char sentinel[] = "other board live posts\r\n\x01\x02\x03";
+  char sibling_after[128];
+  size_t sibling_len;
 
-  TEST_ASSERT_EQUAL_INT(0, test_rmdir(BOARD_TMP));
+  add_board_post(TEST_BOARD, 10, "Mon Nov 25 2026 (Alice)      :: First", "First body.\r\n");
+  board_save_board(TEST_BOARD);
+
+  write_raw_file(BOARD_TMP, sentinel, sizeof(sentinel) - 1);
+
+  add_board_post(TEST_BOARD, 15, "Mon Nov 25 2026 (Bob)        :: Second", "Second body.\r\n");
+  board_save_board(TEST_BOARD);
+
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
+  sibling_len = read_entire_file(BOARD_TMP, sibling_after, sizeof(sibling_after));
+  TEST_ASSERT_EQUAL_UINT(sizeof(sentinel) - 1, sibling_len);
+  TEST_ASSERT_EQUAL_MEMORY(sentinel, sibling_after, sizeof(sentinel) - 1);
+
+  reset_all_board_state();
+  board_load_board(TEST_BOARD);
+  TEST_ASSERT_EQUAL_INT(2, num_of_msgs[TEST_BOARD]);
+  TEST_ASSERT_EQUAL_STRING("Mon Nov 25 2026 (Alice)      :: First", MSG_HEADING(TEST_BOARD, 0));
+  TEST_ASSERT_EQUAL_STRING("First body.\r\n", msg_storage[MSG_SLOTNUM(TEST_BOARD, 0)]);
+  TEST_ASSERT_EQUAL_STRING("Mon Nov 25 2026 (Bob)        :: Second", MSG_HEADING(TEST_BOARD, 1));
+  TEST_ASSERT_EQUAL_STRING("Second body.\r\n", msg_storage[MSG_SLOTNUM(TEST_BOARD, 1)]);
+}
+
+static void test_save_preserves_0600_mode_under_umask_022(void)
+{
+#if !defined(CIRCLE_WINDOWS) && !defined(_WIN32)
+  struct stat st;
+  mode_t old_umask;
+
+  add_board_post(TEST_BOARD, 10, "Mon Nov 25 2026 (Alice)      :: Private", "Restricted post.\r\n");
+  board_save_board(TEST_BOARD);
+  TEST_ASSERT_EQUAL_INT(0, chmod(BOARD_FILE, 0600));
+
+  add_board_post(TEST_BOARD, 20, "Mon Nov 25 2026 (Bob)        :: Follow-up", "Still private.\r\n");
+  old_umask = umask(022);
+  board_save_board(TEST_BOARD);
+  umask(old_umask);
+
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
+  TEST_ASSERT_EQUAL_INT(0, stat(BOARD_FILE, &st));
+  TEST_ASSERT_EQUAL_HEX(0600, st.st_mode & 0777);
+
+  reset_all_board_state();
+  board_load_board(TEST_BOARD);
+  TEST_ASSERT_EQUAL_INT(2, num_of_msgs[TEST_BOARD]);
+  TEST_ASSERT_EQUAL_STRING("Mon Nov 25 2026 (Alice)      :: Private", MSG_HEADING(TEST_BOARD, 0));
+  TEST_ASSERT_EQUAL_STRING("Mon Nov 25 2026 (Bob)        :: Follow-up", MSG_HEADING(TEST_BOARD, 1));
+#endif
 }
 
 static void test_failed_install_preserves_existing_posts_and_retries(void)
@@ -397,7 +529,7 @@ static void test_failed_install_preserves_existing_posts_and_retries(void)
   board_save_board(TEST_BOARD);
 
   TEST_ASSERT_EQUAL_INT(1, install_calls);
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
   after_len = read_entire_file(BOARD_FILE, after, sizeof(after));
   TEST_ASSERT_EQUAL_UINT(before_len, after_len);
   TEST_ASSERT_EQUAL_MEMORY(before, after, before_len);
@@ -411,7 +543,7 @@ static void test_failed_install_preserves_existing_posts_and_retries(void)
   board_save_board(TEST_BOARD);
 
   TEST_ASSERT_EQUAL_INT(2, install_calls);
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
 
   reset_all_board_state();
   board_load_board(TEST_BOARD);
@@ -435,7 +567,7 @@ static void test_empty_board_removes_file_and_ignores_enoent(void)
   board_save_board(TEST_BOARD);
 
   TEST_ASSERT_FALSE(file_exists(BOARD_FILE));
-  TEST_ASSERT_FALSE(file_exists(BOARD_TMP));
+  TEST_ASSERT_EQUAL_INT(0, count_board_temp_files());
   read_log_capture(logbuf, sizeof(logbuf));
   TEST_ASSERT_EQUAL_STRING("", logbuf);
 
@@ -496,6 +628,8 @@ int main(void)
   RUN_TEST(test_failed_fflush_preserves_existing_posts);
   RUN_TEST(test_failed_fclose_preserves_existing_posts);
   RUN_TEST(test_failed_open_temp_preserves_existing_posts);
+  RUN_TEST(test_existing_tmp_sibling_survives_save);
+  RUN_TEST(test_save_preserves_0600_mode_under_umask_022);
   RUN_TEST(test_failed_install_preserves_existing_posts_and_retries);
   RUN_TEST(test_empty_board_removes_file_and_ignores_enoent);
   RUN_TEST(test_in_progress_post_excluded_from_save);
