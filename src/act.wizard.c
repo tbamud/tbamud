@@ -5197,9 +5197,8 @@ ACMD(do_changelog)
    * existing destination on POSIX, so the backup every successful
    * changelog leaves behind is simply overwritten and the remove below
    * never runs; the Windows C runtime refuses a name that already exists,
-   * which is what the second attempt is for.  objsave.c:548-556 installs
-   * rent files with the same three steps; the errno test narrowing the
-   * remove to that one case is this function's own.
+   * which is what the second attempt is for, narrowed to EEXIST so other
+   * rename failures leave the backup intact.
    *
    * Clearing the backup up front instead would delete it before knowing
    * there is a changelog to put in its place, and a changelog that is
