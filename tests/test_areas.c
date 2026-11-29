@@ -400,38 +400,63 @@ static void test_single_level_query(void)
   TEST_ASSERT_FALSE(overlap_legend_shown());
 }
 
+/* Verify that rows 1..count appear consecutively in order immediately after
+ * the header line, followed directly by the expected count footer. */
+static const char *assert_numbered_zones_in_order(int count, const char *color)
+{
+  const char *cursor = strstr(shown, "\r\n");
+  char expected[96];
+  int i;
+
+  TEST_ASSERT_NOT_NULL(cursor);
+  cursor += 2;
+
+  for (i = 1; i <= count; i++) {
+    int n = snprintf(expected, sizeof(expected), "\tn(%3d) %sCustom Zone %04d",
+                     i, color, i);
+    const char *eol;
+
+    TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(expected));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(cursor, expected, (size_t)n), expected);
+    eol = strstr(cursor, "\r\n");
+    TEST_ASSERT_NOT_NULL(eol);
+    cursor = eol + 2;
+  }
+
+  snprintf(expected, sizeof(expected), "%s%d%s area%s found.\r\n",
+           KYEL, count, KNRM, count == 1 ? "" : "s");
+  TEST_ASSERT_EQUAL_INT(0, strncmp(cursor, expected, strlen(expected)));
+  return cursor + strlen(expected);
+}
+
 static void test_large_area_list_exceeds_max_string_length_without_truncation(void)
 {
+  const char *after_footer;
+
   init_uniform_zones(LARGE_ZONE_COUNT, 1, 20);
 
   run_areas("");
   TEST_ASSERT_TRUE(shown_len > MAX_STRING_LENGTH);
-  TEST_ASSERT_NOT_NULL(strstr(shown, "Checking all areas."));
-  TEST_ASSERT_TRUE(zone_shown_in_color("Custom Zone 0001", KCYN));
-  TEST_ASSERT_TRUE(zone_shown_in_color("Custom Zone 1200", KCYN));
-  TEST_ASSERT_NOT_NULL(strstr(shown, KYEL "1200" KNRM " areas found."));
+  TEST_ASSERT_NOT_NULL(strstr(shown, "Checking all areas.\r\n"));
+  after_footer = assert_numbered_zones_in_order(LARGE_ZONE_COUNT, KCYN);
+  TEST_ASSERT_EQUAL_STRING("", after_footer);
   TEST_ASSERT_FALSE(overlap_legend_shown());
 }
 
 static void test_large_overlapping_area_list_includes_overlap_legend(void)
 {
-  const char *footer;
-  const char *legend;
+  const char *after_footer;
 
   init_uniform_zones(LARGE_ZONE_COUNT, 5, 25);
 
   run_areas("1-10");
   TEST_ASSERT_TRUE(shown_len > MAX_STRING_LENGTH);
-  TEST_ASSERT_TRUE(zone_shown_in_color("Custom Zone 0001", KRED));
-  TEST_ASSERT_TRUE(zone_shown_in_color("Custom Zone 1200", KRED));
-
-  footer = strstr(shown, KYEL "1200" KNRM " areas found.");
-  legend = strstr(shown, "may have some creatures outside the specified range");
-  TEST_ASSERT_NOT_NULL(footer);
-  TEST_ASSERT_NOT_NULL(legend);
-  TEST_ASSERT_TRUE(legend > footer);
+  after_footer = assert_numbered_zones_in_order(LARGE_ZONE_COUNT, KRED);
+  TEST_ASSERT_NOT_NULL(strstr(after_footer, "may have some creatures outside the specified range"));
 }
 
+/* Deliberately uses a synthetic name larger than zedit/load_zones allow so a
+ * single append forces multiple buffer doublings and exceeds MAX_STRING_LENGTH. */
 static void test_long_zone_name_exceeds_max_string_length_without_truncation(void)
 {
   const size_t name_len = MAX_STRING_LENGTH + 1000;
