@@ -40,10 +40,6 @@
 #include "improved-edit.h"
 #include "modify.h"
 #include "genolc.h"
-#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
-#include <io.h>
-#include <process.h>
-#endif
 
 /* Board appearance order. */
 #define	NEWEST_AT_TOP	FALSE
@@ -75,7 +71,6 @@ static void board_clear_board(int board_type);
 static void board_load_failed(int board_type, FILE *fl);
 static int board_msg_is_in_progress(int slot_num);
 static void board_delete_msg(int board_type, int ind);
-static FILE *board_open_temp_file(const char *filename, char *tempfile, size_t tempfile_size);
 
 static int find_slot(void)
 {
@@ -472,70 +467,12 @@ int board_abort_write(int board_type, char **writeto)
   return (0);
 }
 
-static FILE *board_open_temp_file(const char *filename, char *tempfile, size_t tempfile_size)
-{
-  FILE *fl;
-  int fd;
-#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
-  unsigned int attempt;
-  static unsigned int temp_seq = 0;
-
-  for (attempt = 0; attempt < 256; attempt++) {
-    snprintf(tempfile, tempfile_size, "%s.tmp.%06x", filename,
-             (++temp_seq ^ (unsigned int)_getpid()) & 0xffffffu);
-    fd = _open(tempfile, _O_CREAT | _O_EXCL | _O_RDWR | _O_BINARY,
-               _S_IREAD | _S_IWRITE);
-    if (fd >= 0) {
-      fl = _fdopen(fd, "wb");
-      if (!fl) {
-        int saved_errno = errno;
-        _close(fd);
-        remove(tempfile);
-        errno = saved_errno;
-        return NULL;
-      }
-      return fl;
-    }
-    if (errno != EEXIST)
-      return NULL;
-  }
-  errno = EEXIST;
-  return NULL;
-#else
-  struct stat st;
-
-  snprintf(tempfile, tempfile_size, "%s.tmp.XXXXXX", filename);
-  fd = mkstemp(tempfile);
-  if (fd < 0)
-    return NULL;
-
-  if (stat(filename, &st) == 0 && fchmod(fd, st.st_mode & 0777) != 0) {
-    int saved_errno = errno;
-    close(fd);
-    remove(tempfile);
-    errno = saved_errno;
-    return NULL;
-  }
-
-  fl = fdopen(fd, "wb");
-  if (!fl) {
-    int saved_errno = errno;
-    close(fd);
-    remove(tempfile);
-    errno = saved_errno;
-    return NULL;
-  }
-
-  return fl;
-#endif
-}
-
 void board_save_board(int board_type)
 {
   const char *filename = FILENAME(board_type);
-  char tempfile[sizeof(FILENAME(board_type)) + sizeof(".tmp.XXXXXX")];
+  char tempfile[sizeof(FILENAME(board_type)) + sizeof(".tmp")];
   FILE *fl;
-  int i, saved_msgs = 0, result, saved_errno = 0;
+  int i, saved_msgs = 0, result, saved_errno = 0, written;
 
   for (i = 0; i < num_of_msgs[board_type]; i++)
     if (!board_msg_is_in_progress(MSG_SLOTNUM(board_type, i)))
@@ -546,7 +483,12 @@ void board_save_board(int board_type)
       log("SYSERR: Unable to remove empty board file %s: %s", filename, strerror(errno));
     return;
   }
-  if (!(fl = board_open_temp_file(filename, tempfile, sizeof(tempfile)))) {
+  written = snprintf(tempfile, sizeof(tempfile), "%s.tmp", filename);
+  if (written < 0 || (size_t)written >= sizeof(tempfile)) {
+    log("SYSERR: Temporary board filename too long for %s.", filename);
+    return;
+  }
+  if (!(fl = fopen(tempfile, "wb"))) {
     log("SYSERR: Unable to open temporary board file %s: %s", tempfile, strerror(errno));
     return;
   }
