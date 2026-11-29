@@ -472,23 +472,30 @@ void board_save_board(int board_type)
   const char *filename = FILENAME(board_type);
   char tempfile[sizeof(FILENAME(board_type)) + sizeof(".tmp")];
   FILE *fl;
-  int i, saved_msgs = 0, result;
+  int i, saved_msgs = 0, result, saved_errno = 0, written;
 
   for (i = 0; i < num_of_msgs[board_type]; i++)
     if (!board_msg_is_in_progress(MSG_SLOTNUM(board_type, i)))
       saved_msgs++;
 
   if (!saved_msgs) {
-    if (remove(filename) < 0 && errno != ENOENT)
+    if (remove(filename) != 0 && errno != ENOENT)
       log("SYSERR: Unable to remove empty board file %s: %s", filename, strerror(errno));
     return;
   }
-  snprintf(tempfile, sizeof(tempfile), "%s.tmp", filename);
-  if (!(fl = fopen(tempfile, "wb"))) {
-    perror("SYSERR: Unable to open the temporary board file");
+  written = snprintf(tempfile, sizeof(tempfile), "%s.tmp", filename);
+  if (written < 0 || (size_t)written >= sizeof(tempfile)) {
+    log("SYSERR: Temporary board filename too long for %s.", filename);
     return;
   }
+  if (!(fl = fopen(tempfile, "wb"))) {
+    log("SYSERR: Unable to open temporary board file %s: %s", tempfile, strerror(errno));
+    return;
+  }
+  errno = 0;
   result = fwrite(&saved_msgs, sizeof(saved_msgs), 1, fl) == 1;
+  if (!result)
+    saved_errno = errno;
 
   for (i = 0; result && i < num_of_msgs[board_type]; i++) {
     struct board_msginfo *message = &msg_index[board_type][i];
@@ -506,12 +513,26 @@ void board_save_board(int board_type)
     result = fwrite(message, sizeof(*message), 1, fl) == 1 &&
         (!heading || fwrite(heading, message->heading_len, 1, fl) == 1) &&
         (!body || fwrite(body, message->message_len, 1, fl) == 1);
+    if (!result)
+      saved_errno = errno;
   }
 
-  if (fclose(fl) == EOF)
+  if (result && fflush(fl) == EOF) {
+    saved_errno = errno;
     result = FALSE;
+  } else if (result && ferror(fl)) {
+    result = FALSE;
+  }
+  if (fclose(fl) == EOF) {
+    if (result)
+      saved_errno = errno;
+    result = FALSE;
+  }
   if (!result) {
-    log("SYSERR: Unable to write board file %s.", tempfile);
+    if (saved_errno)
+      log("SYSERR: Unable to write board file %s: %s", tempfile, strerror(saved_errno));
+    else
+      log("SYSERR: Unable to write board file %s.", tempfile);
     remove(tempfile);
     return;
   }

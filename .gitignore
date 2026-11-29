@@ -107,3 +107,4 @@ tests/test-results/
 autom4te.cache/
 *~
 tests/test_genolc_savers
+tests/test_boards
