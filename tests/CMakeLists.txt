@@ -176,10 +176,77 @@ add_mud_test(test_improved_edit
     ${CMAKE_CURRENT_SOURCE_DIR}/test_improved_edit.c
 )
 
-# This fixture uses section garbage collection to link the real saver paths
-# without the unrelated OLC editor functions. MSVC resolves those discarded
-# functions' dependencies before elimination, so it cannot link this target.
+# These fixtures use section garbage collection to link only the paths under
+# test without unrelated game or OLC editor functions. MSVC resolves those
+# discarded functions' dependencies before elimination, so it cannot link
+# these targets.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    # test_flight.c includes act.movement.c and links act.item.c + interpreter.c
+    # with section GC to discard unrelated command handlers.
+    add_mud_test(test_flight
+        ${MUD_SRCDIR}/act.item.c
+        ${MUD_SRCDIR}/interpreter.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_flight.c
+    )
+    target_compile_options(test_flight PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_flight APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_flight APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    if(CRYPT_LIBRARY)
+        target_link_libraries(test_flight PRIVATE ${CRYPT_LIBRARY})
+    endif()
+
+    # test_shop.c includes shop.c to reach the private list and identify
+    # commands, with section GC to discard the rest of the shop code.
+    add_mud_test(test_shop
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/handler.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/interpreter.c
+        ${MUD_SRCDIR}/constants.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_shop.c
+    )
+    target_compile_options(test_shop PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_shop APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_shop APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    if(CRYPT_LIBRARY)
+        target_link_libraries(test_shop PRIVATE ${CRYPT_LIBRARY})
+    endif()
+
+    # Section GC drops the rest of act.informative.c beyond do_areas().
+    add_mud_test(test_areas
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/act.informative.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_areas.c
+    )
+    target_compile_options(test_areas PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_areas APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_areas APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+
+    # Section GC drops the rest of act.other.c beyond do_display().
+    add_mud_test(test_display
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/act.other.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_display.c
+    )
+    target_compile_options(test_display PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_display APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_display APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+
     add_executable(test_editor_lifecycle
         ${UNITY_SRC}
         ${STUBS_SRC}
@@ -214,6 +281,42 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     endif()
     add_test(NAME test_editor_lifecycle COMMAND test_editor_lifecycle)
 
+    # Rescue eligibility in quest.c, combat in fight.c, and the treatments that
+    # finish a rescue a dying captive held up.  interpreter.c supplies the
+    # real one_argument() for "bandage <name>".  Section GC drops the quest
+    # commands and the rest of magic.c, act.offensive.c and interpreter.c.
+    add_executable(test_quest
+        ${UNITY_SRC}
+        ${STUBS_SRC}
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/handler.c
+        ${MUD_SRCDIR}/quest.c
+        ${MUD_SRCDIR}/fight.c
+        ${MUD_SRCDIR}/constants.c
+        ${MUD_SRCDIR}/magic.c
+        ${MUD_SRCDIR}/spell_parser.c
+        ${MUD_SRCDIR}/dg_misc.c
+        ${MUD_SRCDIR}/act.movement.c
+        ${MUD_SRCDIR}/act.offensive.c
+        ${MUD_SRCDIR}/interpreter.c
+        ${MUD_SRCDIR}/dg_mobcmd.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_quest.c
+    )
+    target_include_directories(test_quest PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_quest PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_quest APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_quest APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    if(CRYPT_LIBRARY)
+        target_link_libraries(test_quest PRIVATE ${CRYPT_LIBRARY})
+    endif()
+    add_test(NAME test_quest COMMAND test_quest)
+
     add_executable(test_genolc_savers
         ${UNITY_SRC}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_genolc_savers.c
@@ -232,4 +335,114 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_genolc_savers APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
     add_test(NAME test_genolc_savers COMMAND test_genolc_savers)
+
+    add_executable(test_world_editor_delete
+        ${UNITY_SRC}
+        ${STUBS_SRC}
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/constants.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/genolc.c
+        ${MUD_SRCDIR}/genmob.c
+        ${MUD_SRCDIR}/genobj.c
+        ${MUD_SRCDIR}/genwld.c
+        ${MUD_SRCDIR}/genzon.c
+        ${MUD_SRCDIR}/oasis.c
+        ${MUD_SRCDIR}/oasis_delete.c
+        ${MUD_SRCDIR}/dg_handler.c
+        ${MUD_SRCDIR}/medit.c
+        ${MUD_SRCDIR}/oedit.c
+        ${MUD_SRCDIR}/redit.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_world_editor_delete.c
+    )
+    target_include_directories(test_world_editor_delete PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_world_editor_delete PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_world_editor_delete APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_world_editor_delete APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    add_test(NAME test_world_editor_delete COMMAND test_world_editor_delete)
+
+    if(UNIX)
+        add_mud_test(test_house_save
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/house.c
+            ${MUD_SRCDIR}/genolc.c
+            ${MUD_SRCDIR}/constants.c
+            ${MUD_SRCDIR}/interpreter.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_house_save.c
+        )
+        target_compile_options(test_house_save PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_house_save APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_house_save APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+        if(CRYPT_LIBRARY)
+            target_link_libraries(test_house_save PRIVATE ${CRYPT_LIBRARY})
+        endif()
+
+        # test_mail.c includes mail.c to reach postmaster_receive_mail() and wrap
+        # genolc_install_file(), with section GC to discard unrelated genolc code.
+        add_mud_test(test_mail
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_mail.c
+        )
+        target_compile_options(test_mail PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_mail APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_mail APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
+        # test_boards.c includes boards.c to reach board state and wrap write/install
+        # calls, with section GC to discard unrelated genolc code.
+        add_mud_test(test_boards
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_boards.c
+        )
+        target_compile_options(test_boards PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_boards APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_boards APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
+        # test_objsave.c includes objsave.c to reach Crash_cryosave() and wrap
+        # genolc_install_file(), with section GC to discard unrelated genolc code.
+        add_mud_test(test_objsave
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_objsave.c
+        )
+        target_compile_options(test_objsave PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_objsave APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_objsave APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
+        add_mud_test(test_players
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/genolc.c
+            ${MUD_SRCDIR}/players.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_players.c
+        )
+        target_compile_options(test_players PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_players APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_players APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+    endif()
 endif()
