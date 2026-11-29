@@ -200,6 +200,23 @@ void command_interpreter(struct char_data *ch, char *argument)
   }
 }
 
+static void destroy_heap_obj(struct obj_data *obj)
+{
+  struct obj_data **pp;
+
+  if (SCRIPT(obj))
+    extract_script(obj, OBJ_TRIGGER);
+  if (obj->script_id)
+    remove_from_lookup_table(obj->script_id);
+  for (pp = &object_list; *pp; pp = &(*pp)->next) {
+    if (*pp == obj) {
+      *pp = obj->next;
+      break;
+    }
+  }
+  free(obj);
+}
+
 void obj_command_interpreter(struct obj_data *obj, char *argument)
 {
   if (recorded_cmd_count < 16) {
@@ -210,6 +227,10 @@ void obj_command_interpreter(struct obj_data *obj, char *argument)
     dg_owner_purged = 1;
     if (SCRIPT(obj))
       extract_script(obj, OBJ_TRIGGER);
+  } else if (!strcmp(argument, "consume_owner_no_flag") && obj) {
+    /* Removes and frees the object without setting dg_owner_purged, matching
+     * a nested command that extracts the owner indirectly. */
+    destroy_heap_obj(obj);
   }
 }
 
@@ -224,7 +245,9 @@ void wld_command_interpreter(struct room_data *room, char *argument)
 
 void do_dg_cast(void *go, struct script_data *sc, trig_data *trig, int type, char *cmd)
 {
-  (void)go; (void)sc; (void)trig; (void)type; (void)cmd;
+  (void)sc; (void)trig;
+  if (type == OBJ_TRIGGER && go && cmd && strstr(cmd, "consume_owner"))
+    destroy_heap_obj((struct obj_data *)go);
 }
 
 void do_dg_affect(void *go, struct script_data *sc, trig_data *trig, int type, char *cmd)
@@ -660,8 +683,19 @@ static void test_self_detach_followed_by_wait_does_not_schedule_event(void)
   TEST_ASSERT_NULL(trigger_list);
 }
 
+static void add_script_memory(struct char_data *ch, long actor_id, const char *cmd)
+{
+  struct script_memory *mem = calloc(1, sizeof(*mem));
+  mem->id = actor_id;
+  mem->cmd = cmd ? strdup(cmd) : NULL;
+  mem->next = SCRIPT_MEM(ch);
+  SCRIPT_MEM(ch) = mem;
+}
+
 /* greet_mtrigger() walks TRIGGERS(SCRIPT(ch)); if trigger 1 detaches all,
- * trigger 2 is freed immediately and the walk must stop without reading it. */
+ * trigger 2 is freed immediately and the walk must stop without reading it.
+ * Follow-up greet_memory_mtrigger() and entry_memory_mtrigger() must handle
+ * cleared SCRIPT(ch) safely while still executing command-backed memories. */
 static void test_greet_mtrigger_survives_detach_all(void)
 {
   static const char *const lines1[] = {
@@ -678,12 +712,39 @@ static void test_greet_mtrigger_survives_detach_all(void)
 
   attach_trig_to_mob(&test_mob, r1);
   attach_trig_to_mob(&test_mob, r2);
+  add_script_memory(&test_mob, char_script_id(&test_actor), NULL);
 
   TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
   TEST_ASSERT_NULL(SCRIPT(&test_mob));
   TEST_ASSERT_NULL(trigger_list);
   TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
   TEST_ASSERT_EQUAL_STRING("say first", recorded_cmds[0]);
+
+  /* Script-backed memory with cleared SCRIPT(ch) must not dereference NULL. */
+  greet_memory_mtrigger(&test_actor);
+  TEST_ASSERT_NULL(SCRIPT_MEM(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+
+  /* Command-backed memory still runs even when SCRIPT(ch) is NULL. */
+  add_script_memory(&test_mob, char_script_id(&test_actor), "say greet_mem");
+  greet_memory_mtrigger(&test_actor);
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say greet_mem", recorded_cmds[1]);
+  extract_script_mem(SCRIPT_MEM(&test_mob));
+  SCRIPT_MEM(&test_mob) = NULL;
+
+  /* Same for entry_memory_mtrigger(): NULL SCRIPT(ch) skips trigger scan and
+   * deletes script-backed memory, while command-backed memory still runs. */
+  add_script_memory(&test_mob, char_script_id(&test_actor), NULL);
+  entry_memory_mtrigger(&test_mob);
+  TEST_ASSERT_NULL(SCRIPT_MEM(&test_mob));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+
+  add_script_memory(&test_mob, char_script_id(&test_actor), "say entry_mem");
+  entry_memory_mtrigger(&test_mob);
+  TEST_ASSERT_NULL(SCRIPT_MEM(&test_mob));
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say entry_mem", recorded_cmds[2]);
 }
 
 /* If trigger 1 detaches trigger 2 during greet_mtrigger(), the walk must
@@ -878,6 +939,154 @@ static void test_obj_timer_leave_and_owner_purged_paths(void)
   TEST_ASSERT_EQUAL_STRING("simulate_opurge_self", recorded_cmds[0]);
 }
 
+/* If dg_cast or a nested command consumes and frees the object running an
+ * OBJ_TRIGGER without setting dg_owner_purged, script_driver_default() must
+ * detect that the object's UID is gone before refreshing sc, clear the
+ * caller's pointer, and free the deferred trigger cleanly. */
+static void test_obj_consumed_during_dg_cast_and_command_unwinds_cleanly(void)
+{
+  static const char *const lines_cast[] = {
+    "dg_cast 'consume_owner' %self%",
+    "say never_after_cast"
+  };
+  static const char *const lines_cmd[] = {
+    "consume_owner_no_flag",
+    "say never_after_cmd"
+  };
+  int rc = register_trig_proto(800, "CastConsume", OBJ_TRIGGER,
+                               OTRIG_TIMER, 100, NULL, lines_cast, 2);
+  int rk = register_trig_proto(801, "CmdConsume", OBJ_TRIGGER,
+                               OTRIG_TIMER, 100, NULL, lines_cmd, 2);
+  struct obj_data *heap_obj;
+  struct trig_data *t;
+
+  heap_obj = calloc(1, sizeof(*heap_obj));
+  heap_obj->item_number = NOTHING;
+  heap_obj->in_room = 0;
+  heap_obj->worn_on = NOWHERE;
+  heap_obj->short_description = "a cast-consumed object";
+  heap_obj->name = "cast object";
+  heap_obj->next = object_list;
+  object_list = heap_obj;
+  (void)obj_script_id(heap_obj);
+  t = attach_trig_to_obj(heap_obj, rc);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&heap_obj, t, OBJ_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NULL(heap_obj);
+  TEST_ASSERT_NULL(trigger_list);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rc]->number);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  heap_obj = calloc(1, sizeof(*heap_obj));
+  heap_obj->item_number = NOTHING;
+  heap_obj->in_room = 0;
+  heap_obj->worn_on = NOWHERE;
+  heap_obj->short_description = "a cmd-consumed object";
+  heap_obj->name = "cmd object";
+  heap_obj->next = object_list;
+  object_list = heap_obj;
+  (void)obj_script_id(heap_obj);
+  t = attach_trig_to_obj(heap_obj, rk);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&heap_obj, t, OBJ_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NULL(heap_obj);
+  TEST_ASSERT_NULL(trigger_list);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rk]->number);
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("consume_owner_no_flag", recorded_cmds[0]);
+}
+
+/* When the last trigger in command_mtrigger(), cmd_otrig(), timer_otrigger(),
+ * or leave_otrigger() attaches a new matching trigger to the same entity and
+ * continues (returns 0 for command triggers), the walk must follow the live
+ * successor so the newly attached trigger still runs in the same pass. */
+static void test_attached_successor_runs_in_same_walk(void)
+{
+  static const char *const lines_mc1[] = {
+    "attach 901 %self.id%",
+    "return 0"
+  };
+  static const char *const lines_mc2[] = {
+    "say mob_cmd_attached",
+    "return 1"
+  };
+  static const char *const lines_mc_swap[] = {
+    "attach 901 %self.id%",
+    "detach 902 %self.id%",
+    "return 0"
+  };
+  static const char *const lines_oc1[] = {
+    "attach 904 %self.id%",
+    "return 0"
+  };
+  static const char *const lines_oc2[] = {
+    "say obj_cmd_attached",
+    "return 1"
+  };
+  static const char *const lines_ot1[] = {
+    "attach 906 %self.id%"
+  };
+  static const char *const lines_ot2[] = {
+    "say obj_timer_attached"
+  };
+  static const char *const lines_ol1[] = {
+    "attach 908 %self.id%"
+  };
+  static const char *const lines_ol2[] = {
+    "say obj_leave_attached",
+    "return 0"
+  };
+  int r_mc1 = register_trig_proto(900, "MC1", MOB_TRIGGER, MTRIG_COMMAND, 100, "act", lines_mc1, 2);
+  int r_mc2 = register_trig_proto(901, "MC2", MOB_TRIGGER, MTRIG_COMMAND, 100, "act", lines_mc2, 2);
+  int r_mc_swap = register_trig_proto(902, "MCSwap", MOB_TRIGGER, MTRIG_COMMAND, 100, "act", lines_mc_swap, 3);
+  int r_oc1 = register_trig_proto(903, "OC1", OBJ_TRIGGER, OTRIG_COMMAND, 7, "act", lines_oc1, 2);
+  int r_oc2 = register_trig_proto(904, "OC2", OBJ_TRIGGER, OTRIG_COMMAND, 7, "act", lines_oc2, 2);
+  int r_ot1 = register_trig_proto(905, "OT1", OBJ_TRIGGER, OTRIG_TIMER, 100, NULL, lines_ot1, 1);
+  int r_ot2 = register_trig_proto(906, "OT2", OBJ_TRIGGER, OTRIG_TIMER, 100, NULL, lines_ot2, 1);
+  int r_ol1 = register_trig_proto(907, "OL1", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines_ol1, 1);
+  int r_ol2 = register_trig_proto(908, "OL2", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines_ol2, 2);
+  char cmd_buf[] = "act";
+  char arg_buf[] = "";
+
+  (void)r_mc2; (void)r_oc2; (void)r_ot2; (void)r_ol2;
+
+  attach_trig_to_mob(&test_mob, r_mc1);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say mob_cmd_attached", recorded_cmds[0]);
+  extract_script(&test_mob, MOB_TRIGGER);
+
+  /* Also works when the trigger attaches a successor and then detaches itself. */
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_mc_swap);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say mob_cmd_attached", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_mc_swap]->number);
+  extract_script(&test_mob, MOB_TRIGGER);
+
+  recorded_cmd_count = 0;
+  attach_trig_to_obj(&test_obj, r_oc1);
+  TEST_ASSERT_EQUAL_INT(1, cmd_otrig(&test_obj, &test_actor, cmd_buf, arg_buf, 1));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say obj_cmd_attached", recorded_cmds[0]);
+  extract_script(&test_obj, OBJ_TRIGGER);
+
+  recorded_cmd_count = 0;
+  attach_trig_to_obj(&test_obj, r_ot1);
+  timer_otrigger(&test_obj);
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say obj_timer_attached", recorded_cmds[0]);
+  extract_script(&test_obj, OBJ_TRIGGER);
+
+  recorded_cmd_count = 0;
+  attach_trig_to_obj(&test_obj, r_ol1);
+  TEST_ASSERT_EQUAL_INT(0, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say obj_leave_attached", recorded_cmds[0]);
+  extract_script(&test_obj, OBJ_TRIGGER);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -891,5 +1100,7 @@ int main(void)
   RUN_TEST(test_command_triggers_survive_self_detach_returning_zero);
   RUN_TEST(test_nested_script_detaching_outer_trigger);
   RUN_TEST(test_obj_timer_leave_and_owner_purged_paths);
+  RUN_TEST(test_obj_consumed_during_dg_cast_and_command_unwinds_cleanly);
+  RUN_TEST(test_attached_successor_runs_in_same_walk);
   return UNITY_END();
 }

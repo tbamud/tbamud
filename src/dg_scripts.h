@@ -352,6 +352,7 @@ struct active_trig_frame {
 };
 
 struct trig_walk_guard {
+  struct trig_data *curr;
   struct trig_data **next_ptr;
   struct trig_walk_guard *prev;
 };

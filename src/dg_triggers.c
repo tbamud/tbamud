@@ -168,7 +168,7 @@ void greet_memory_mtrigger(char_data *actor)
         break;
       }
       /* if a command was not performed execute the memory script */
-      if (mem && !command_performed) {
+      if (mem && !command_performed && SCRIPT(ch)) {
         for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
           if (IS_SET(GET_TRIG_TYPE(t), MTRIG_MEMORY) &&
               CAN_SEE(ch, actor) &&
@@ -256,7 +256,7 @@ void entry_memory_mtrigger(char_data *ch)
         if (char_script_id(actor)==mem->id) {
           struct script_memory *prev;
           if (mem->cmd) command_interpreter(ch, mem->cmd);
-          else {
+          else if (SCRIPT(ch)) {
             for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
               if (TRIGGER_CHECK(t, MTRIG_MEMORY) && (rand_number(1, 100) <=
                   GET_TRIG_NARG(t))){
@@ -318,7 +318,8 @@ int command_mtrigger(char_data *actor, char *cmd, char *argument)
 
       next_trig = NULL;
       push_trig_walk(&walk, &next_trig);
-      for (t = TRIGGERS(SCRIPT(ch)); t; t = next_trig) {
+      for (t = TRIGGERS(SCRIPT(ch)); t; t = walk.curr ? walk.curr->next : next_trig) {
+        walk.curr = t;
         next_trig = t->next;
         if (!TRIGGER_CHECK(t, MTRIG_COMMAND))
           continue;
@@ -706,7 +707,8 @@ void timer_otrigger(struct obj_data *obj)
    * cleared. */
   next_trig = NULL;
   push_trig_walk(&walk, &next_trig);
-  for (t = TRIGGERS(SCRIPT(obj)); t; t = next_trig) {
+  for (t = TRIGGERS(SCRIPT(obj)); t; t = walk.curr ? walk.curr->next : next_trig) {
+    walk.curr = t;
     next_trig = t->next;
     if (TRIGGER_CHECK(t, OTRIG_TIMER)) {
       script_driver(&obj, t, OBJ_TRIGGER, TRIG_NEW);
@@ -757,7 +759,8 @@ int cmd_otrig(obj_data *obj, char_data *actor, char *cmd,
 
     next_trig = NULL;
     push_trig_walk(&walk, &next_trig);
-    for (t = TRIGGERS(SCRIPT(obj)); t; t = next_trig) {
+    for (t = TRIGGERS(SCRIPT(obj)); t; t = walk.curr ? walk.curr->next : next_trig) {
+      walk.curr = t;
       next_trig = t->next;
       if (!TRIGGER_CHECK(t, OTRIG_COMMAND))
         continue;
@@ -1042,7 +1045,8 @@ int leave_otrigger(room_data *room, char_data *actor, int dir)
 
     next_trig = NULL;
     push_trig_walk(&walk, &next_trig);
-    for (t = TRIGGERS(SCRIPT(obj)); t; t = next_trig) {
+    for (t = TRIGGERS(SCRIPT(obj)); t; t = walk.curr ? walk.curr->next : next_trig) {
+      walk.curr = t;
       next_trig = t->next;
       if (TRIGGER_CHECK(t, OTRIG_LEAVE) &&
           (rand_number(1, 100) <= GET_TRIG_NARG(t))) {

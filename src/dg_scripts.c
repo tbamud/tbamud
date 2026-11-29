@@ -2765,7 +2765,16 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         break;
 
       else if (!strn_cmp(cmd, "dg_cast ", 8)) {
+        long owner_id = (type == OBJ_TRIGGER) ? obj_script_id((obj_data *) go) : 0;
         do_dg_cast(go, sc, trig, type, cmd);
+        if (type == OBJ_TRIGGER && !has_obj_by_uid_in_lookup_table(owner_id)) {
+          pop_active_trig(&trig_frame);
+          if (trig->purged && !trig_is_active(trig))
+            free_trigger(trig);
+          depth--;
+          *(obj_data **)go_adress = NULL;
+          return ret_val;
+        }
         sc = script_of(go, type);
       }
 
@@ -2817,6 +2826,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
       }
 
       else {
+        long owner_id = (type == OBJ_TRIGGER) ? obj_script_id((obj_data *) go) : 0;
         switch (type) {
           case MOB_TRIGGER:
             if (!script_command_interpreter((char_data *) go, cmd))
@@ -2829,7 +2839,8 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
             wld_command_interpreter((struct room_data *) go, cmd);
             break;
         }
-        if (dg_owner_purged) {
+        if (dg_owner_purged ||
+            (type == OBJ_TRIGGER && !has_obj_by_uid_in_lookup_table(owner_id))) {
           pop_active_trig(&trig_frame);
           if (trig->purged && !trig_is_active(trig))
             free_trigger(trig);

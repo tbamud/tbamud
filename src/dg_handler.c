@@ -104,10 +104,12 @@ int trig_is_active(const struct trig_data *trig)
   return FALSE;
 }
 
-/* Register a trigger-list walk's saved next pointer so extract_trigger()
- * advances it before freeing a trigger removed while the walk is active. */
+/* Register a trigger-list walk's current trigger and saved next pointer so
+ * extract_trigger() clears curr and advances next_ptr past removed triggers
+ * before freeing them. */
 void push_trig_walk(struct trig_walk_guard *guard, struct trig_data **next_ptr)
 {
+  guard->curr = NULL;
   guard->next_ptr = next_ptr;
   guard->prev = active_trig_walks;
   active_trig_walks = guard;
@@ -156,8 +158,12 @@ void extract_trigger(struct trig_data *trig)
     return;
 
   for (walk = active_trig_walks; walk; walk = walk->prev) {
-    if (*walk->next_ptr == trig)
+    if (walk->curr == trig) {
       *walk->next_ptr = trig->next;
+      walk->curr = NULL;
+    } else if (*walk->next_ptr == trig) {
+      *walk->next_ptr = trig->next;
+    }
   }
 
   if (GET_TRIG_WAIT(trig)) {
