@@ -108,6 +108,7 @@ tests/test_areas
 tests/test_mail
 tests/test_objsave
 tests/test_players
+tests/test_display
 tests/test-results/
 
 # autoconf leaves these behind when regenerating configure
