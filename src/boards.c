@@ -467,12 +467,15 @@ int board_abort_write(int board_type, char **writeto)
   return (0);
 }
 
+/* Write to a sibling .tmp file and replace the live board file only after
+ * writes, flush, and close succeed. Ownership and permissions follow the
+ * process umask, like the rest of the game's savers. */
 void board_save_board(int board_type)
 {
   const char *filename = FILENAME(board_type);
   char tempfile[sizeof(FILENAME(board_type)) + sizeof(".tmp")];
   FILE *fl;
-  int i, saved_msgs = 0, result, saved_errno = 0, written;
+  int i, saved_msgs = 0, result, saved_errno = 0;
 
   for (i = 0; i < num_of_msgs[board_type]; i++)
     if (!board_msg_is_in_progress(MSG_SLOTNUM(board_type, i)))
@@ -483,11 +486,7 @@ void board_save_board(int board_type)
       log("SYSERR: Unable to remove empty board file %s: %s", filename, strerror(errno));
     return;
   }
-  written = snprintf(tempfile, sizeof(tempfile), "%s.tmp", filename);
-  if (written < 0 || (size_t)written >= sizeof(tempfile)) {
-    log("SYSERR: Temporary board filename too long for %s.", filename);
-    return;
-  }
+  snprintf(tempfile, sizeof(tempfile), "%s.tmp", filename);
   if (!(fl = fopen(tempfile, "wb"))) {
     log("SYSERR: Unable to open temporary board file %s: %s", tempfile, strerror(errno));
     return;
