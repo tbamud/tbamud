@@ -28,9 +28,11 @@ int add_mobile(struct char_data *mob, mob_vnum vnum)
   struct char_data *live_mob;
 
   if ((rnum = real_mobile(vnum)) != NOBODY) {
+    /* Set the target rnum before copying so check_mobile_strings() indexes
+     * the updated prototype and mob_proto[rnum].nr stays aligned with rnum. */
+    GET_MOB_RNUM(mob) = rnum;
     /* Copy over the mobile and free() the old strings. */
     copy_mobile(&mob_proto[rnum], mob);
-    GET_MOB_RNUM(&mob_proto[rnum]) = rnum;
 
     /* Now re-point all existing mobile strings to here. */
     for (live_mob = character_list; live_mob; live_mob = live_mob->next)
