@@ -2693,43 +2693,33 @@ static void append_area_text(char **buf, size_t *cap, size_t *len, const char *f
 
 static void append_area_text(char **buf, size_t *cap, size_t *len, const char *fmt, ...)
 {
-  va_list args, copy;
-  int needed;
+  va_list args;
+  int written;
 
-  va_start(args, fmt);
-  va_copy(copy, args);
-  needed = vsnprintf(*buf + *len, *cap - *len, fmt, args);
-  va_end(args);
+  for (;;) {
+    size_t avail = *cap - *len;
 
-  if (needed < 0 || (size_t)needed >= ((size_t)-1) - *len) {
-    (*buf)[*len] = '\0';
-    va_end(copy);
-    return;
-  }
+    va_start(args, fmt);
+    written = vsnprintf(*buf + *len, avail, fmt, args);
+    va_end(args);
 
-  if ((size_t)needed >= *cap - *len) {
-    size_t required = *len + (size_t)needed + 1;
-    size_t new_cap = *cap;
-
-    while (new_cap < required) {
-      if (new_cap > ((size_t)-1) / 2) {
-        new_cap = required;
-        break;
-      }
-      new_cap *= 2;
-    }
-    RECREATE(*buf, char, new_cap);
-    *cap = new_cap;
-    needed = vsnprintf(*buf + *len, *cap - *len, fmt, copy);
-    if (needed < 0) {
-      (*buf)[*len] = '\0';
-      va_end(copy);
+    /* Retry on any truncation convention: Windows _vsnprintf returns -1,
+     * bundled bsd-snprintf.c returns strlen() (up to avail - 1), and C99
+     * vsnprintf returns >= avail. Requiring written + 1 < avail guarantees
+     * an untruncated, NUL-terminated write on all three. */
+    if (written >= 0 && (size_t)written + 1 < avail) {
+      *len += (size_t)written;
       return;
     }
-  }
-  va_end(copy);
 
-  *len += (size_t)needed;
+    if (written >= 0) {
+      while (*cap - *len <= (size_t)written + 1)
+        *cap *= 2;
+    } else {
+      *cap *= 2;
+    }
+    RECREATE(*buf, char, *cap);
+  }
 }
 
 ACMD(do_areas)
