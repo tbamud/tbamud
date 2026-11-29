@@ -2736,6 +2736,9 @@ ACMD(do_areas)
     overlap = FALSE;
 
     if (ZONE_FLAGGED(i, ZONE_GRID)) {           /* Is this zone 'on the grid' ?    */
+      int minlvl = ZONE_MINLVL(i) < 0 ? 0 : ZONE_MINLVL(i);
+      int maxlvl = ZONE_MAXLVL(i);
+
       if (lolev == -1) {
         /* No range supplied, show all zones */
         show_zone = TRUE;
@@ -2743,8 +2746,8 @@ ACMD(do_areas)
         /* Single number supplied, it's in this zone's range */
         show_zone = TRUE;
       } else if (hilev != -1 &&
-                 ((lolev >= ZONE_MINLVL(i) && hilev <= ZONE_MAXLVL(i)) ||
-                  (ZONE_MAXLVL(i) >= 0 && lolev <= ZONE_MINLVL(i) && hilev >= ZONE_MAXLVL(i)))) {
+                 ((lolev >= ZONE_MINLVL(i) && hilev <= maxlvl) ||
+                  (maxlvl >= minlvl && lolev <= minlvl && hilev >= maxlvl))) {
         /* One range completely contains the other. */
         show_zone = TRUE;
       } else if ((hilev != -1) && ((lolev >= ZONE_MINLVL(i) && lolev <= ZONE_MAXLVL(i)) || (hilev <= ZONE_MAXLVL(i) && hilev >= ZONE_MINLVL(i)))) {
