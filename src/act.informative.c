@@ -2688,10 +2688,55 @@ static bool get_zone_levels(zone_rnum znum, char *buf)
   return TRUE;
 }
 
+static void append_area_text(char **buf, size_t *cap, size_t *len, const char *fmt, ...)
+    __attribute__ ((format (printf, 4, 5)));
+
+static void append_area_text(char **buf, size_t *cap, size_t *len, const char *fmt, ...)
+{
+  va_list args, copy;
+  int needed;
+
+  va_start(args, fmt);
+  va_copy(copy, args);
+  needed = vsnprintf(*buf + *len, *cap - *len, fmt, args);
+  va_end(args);
+
+  if (needed < 0 || (size_t)needed >= ((size_t)-1) - *len) {
+    (*buf)[*len] = '\0';
+    va_end(copy);
+    return;
+  }
+
+  if ((size_t)needed >= *cap - *len) {
+    size_t required = *len + (size_t)needed + 1;
+    size_t new_cap = *cap;
+
+    while (new_cap < required) {
+      if (new_cap > ((size_t)-1) / 2) {
+        new_cap = required;
+        break;
+      }
+      new_cap *= 2;
+    }
+    RECREATE(*buf, char, new_cap);
+    *cap = new_cap;
+    needed = vsnprintf(*buf + *len, *cap - *len, fmt, copy);
+    if (needed < 0) {
+      (*buf)[*len] = '\0';
+      va_end(copy);
+      return;
+    }
+  }
+  va_end(copy);
+
+  *len += (size_t)needed;
+}
+
 ACMD(do_areas)
 {
-  int i, hilev=-1, lolev=-1, zcount=0, lev_set, len=0, tmp_len=0;
-  char arg[MAX_INPUT_LENGTH], *second, lev_str[MAX_INPUT_LENGTH], buf[MAX_STRING_LENGTH];
+  int i, hilev=-1, lolev=-1, zcount=0, lev_set;
+  size_t len = 0, cap = 4096;
+  char arg[MAX_INPUT_LENGTH], *second, lev_str[MAX_INPUT_LENGTH], *buf;
   bool show_zone = FALSE, overlap = FALSE, overlap_shown = FALSE;
 
   one_argument(argument, arg);
@@ -2724,12 +2769,14 @@ ACMD(do_areas)
     lolev = hilev;
     hilev = i;
   }
+  CREATE(buf, char, cap);
+
   if (hilev != -1)
-    len = snprintf(buf, sizeof(buf), "Checking range: %s%d to %d%s\r\n", QYEL, lolev, hilev, QNRM);
+    append_area_text(&buf, &cap, &len, "Checking range: %s%d to %d%s\r\n", QYEL, lolev, hilev, QNRM);
   else if (lolev != -1)
-    len = snprintf(buf, sizeof(buf), "Checking level: %s%d%s\r\n", QYEL, lolev, QNRM);
+    append_area_text(&buf, &cap, &len, "Checking level: %s%d%s\r\n", QYEL, lolev, QNRM);
   else
-    len = snprintf(buf, sizeof(buf), "Checking all areas.\r\n");
+    append_area_text(&buf, &cap, &len, "Checking all areas.\r\n");
 
   for (i = 0; i <= top_of_zone_table; i++) {    /* Go through the whole zone table */
     show_zone = FALSE;
@@ -2762,23 +2809,23 @@ ACMD(do_areas)
     if (show_zone) {
       if (overlap) overlap_shown = TRUE;
       lev_set = get_zone_levels(i, lev_str);
-      tmp_len = snprintf(buf+len, sizeof(buf)-len, "\tn(%3d) %s%-*s\tn %s%s\tn\r\n", ++zcount, overlap ? QRED : QCYN,
+      append_area_text(&buf, &cap, &len, "\tn(%3d) %s%-*s\tn %s%s\tn\r\n", ++zcount, overlap ? QRED : QCYN,
                  count_color_chars(zone_table[i].name)+30, zone_table[i].name,
                  lev_set ? "\tc" : "\tn", lev_set ? lev_str : "All Levels");
-      len += tmp_len;
     }
   }
-  tmp_len = snprintf(buf+len, sizeof(buf)-len, "%s%d%s area%s found.\r\n", QYEL, zcount, QNRM, zcount == 1 ? "" : "s");
-  len += tmp_len;
+  append_area_text(&buf, &cap, &len, "%s%d%s area%s found.\r\n", QYEL, zcount, QNRM, zcount == 1 ? "" : "s");
 
   if (overlap_shown) {
-    snprintf(buf+len, sizeof(buf)-len, "Areas shown in \trred\tn may have some creatures outside the specified range.\r\n");
+    append_area_text(&buf, &cap, &len, "Areas shown in \trred\tn may have some creatures outside the specified range.\r\n");
   }
 
   if (zcount == 0)
     send_to_char(ch, "No areas found.\r\n");
   else
     page_string(ch->desc, buf, TRUE);
+
+  free(buf);
 }
 
 static bool list_scanned_chars(struct char_data * list, struct char_data * ch, int
