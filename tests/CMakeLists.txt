@@ -373,6 +373,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
             set_property(TARGET test_mail APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
         endif()
 
+        # test_objsave.c includes objsave.c to reach Crash_cryosave() and wrap
+        # genolc_install_file(), with section GC to discard unrelated genolc code.
+        add_mud_test(test_objsave
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_objsave.c
+        )
+        target_compile_options(test_objsave PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_objsave APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_objsave APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
         add_mud_test(test_players
             ${MUD_SRCDIR}/utils.c
             ${MUD_SRCDIR}/random.c
