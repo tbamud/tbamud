@@ -2736,8 +2736,8 @@ ACMD(do_areas)
     overlap = FALSE;
 
     if (ZONE_FLAGGED(i, ZONE_GRID)) {           /* Is this zone 'on the grid' ?    */
+      /* An unset min level (-1) counts as level 0. */
       int minlvl = ZONE_MINLVL(i) < 0 ? 0 : ZONE_MINLVL(i);
-      int maxlvl = ZONE_MAXLVL(i);
 
       if (lolev == -1) {
         /* No range supplied, show all zones */
@@ -2746,9 +2746,10 @@ ACMD(do_areas)
         /* Single number supplied, it's in this zone's range */
         show_zone = TRUE;
       } else if (hilev != -1 &&
-                 ((lolev >= ZONE_MINLVL(i) && hilev <= maxlvl) ||
-                  (maxlvl >= minlvl && lolev <= minlvl && hilev >= maxlvl))) {
-        /* One range completely contains the other. */
+                 ((lolev >= ZONE_MINLVL(i) && hilev <= ZONE_MAXLVL(i)) ||
+                  (ZONE_MAXLVL(i) >= minlvl && lolev <= minlvl && hilev >= ZONE_MAXLVL(i)))) {
+        /* One range completely contains the other. A zone with no max level,
+         * or a min above its max, never counts as contained. */
         show_zone = TRUE;
       } else if ((hilev != -1) && ((lolev >= ZONE_MINLVL(i) && lolev <= ZONE_MAXLVL(i)) || (hilev <= ZONE_MAXLVL(i) && hilev >= ZONE_MINLVL(i)))) {
         /* Range supplied, it overlaps this zone's range */

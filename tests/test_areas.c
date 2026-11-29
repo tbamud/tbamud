@@ -163,6 +163,10 @@ static void test_range_within_larger_zone_shown_in_cyan(void)
   TEST_ASSERT_TRUE(zone_shown_in_color("Vast Realm", KCYN));
   TEST_ASSERT_FALSE(overlap_legend_shown());
 
+  run_areas("10-20");
+  TEST_ASSERT_TRUE(zone_shown_in_color("Vast Realm", KCYN));
+  TEST_ASSERT_FALSE(overlap_legend_shown());
+
   run_areas("5-5");
   TEST_ASSERT_TRUE(zone_shown_in_color("Vast Realm", KCYN));
   TEST_ASSERT_FALSE(overlap_legend_shown());
@@ -170,17 +174,14 @@ static void test_range_within_larger_zone_shown_in_cyan(void)
 
 static void test_partial_overlaps_shown_in_red_with_legend(void)
 {
-  add_zone("Upper Overlap", 5, 20, TRUE);
-  add_zone("Lower Overlap", 5, 15, TRUE);
+  add_zone("Low Overlap", 1, 10, TRUE);
+  add_zone("High Overlap", 15, 25, TRUE);
 
-  run_areas("1-10");
-  TEST_ASSERT_TRUE(zone_shown_in_color("Upper Overlap", KRED));
-  TEST_ASSERT_TRUE(zone_shown_in_color("Lower Overlap", KRED));
-  TEST_ASSERT_TRUE(overlap_legend_shown());
-
-  run_areas("10-20");
-  TEST_ASSERT_TRUE(zone_shown_in_color("Upper Overlap", KCYN));
-  TEST_ASSERT_TRUE(zone_shown_in_color("Lower Overlap", KRED));
+  /* 5-20 overlaps Low Overlap from above (levels 1-4 outside) and
+   * High Overlap from below (levels 21-25 outside). */
+  run_areas("5-20");
+  TEST_ASSERT_TRUE(zone_shown_in_color("Low Overlap", KRED));
+  TEST_ASSERT_TRUE(zone_shown_in_color("High Overlap", KRED));
   TEST_ASSERT_TRUE(overlap_legend_shown());
 }
 
