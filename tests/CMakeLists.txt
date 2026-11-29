@@ -247,6 +247,23 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_display APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
 
+    # Exercises detaching triggers while script_driver_default() or
+    # dg_triggers.c walks them; section GC drops unrelated commands/getters.
+    add_mud_test(test_dg_detach
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/dg_handler.c
+        ${MUD_SRCDIR}/dg_scripts.c
+        ${MUD_SRCDIR}/dg_triggers.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_dg_detach.c
+    )
+    target_compile_options(test_dg_detach PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_dg_detach APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_dg_detach APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+
     add_executable(test_editor_lifecycle
         ${UNITY_SRC}
         ${STUBS_SRC}

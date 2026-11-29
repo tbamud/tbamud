@@ -69,6 +69,62 @@ int remove_var(struct trig_var_data **var_list, char *name)
   return 0;
 }
 
+static struct active_trig_frame *active_trig_frames = NULL;
+static struct trig_walk_guard *active_trig_walks = NULL;
+
+/* Register a trigger that script_driver_default() is currently executing so
+ * extract_trigger() defers freeing it until the active frame unwinds. */
+void push_active_trig(struct active_trig_frame *frame, struct trig_data *trig)
+{
+  frame->trig = trig;
+  frame->next = active_trig_frames;
+  active_trig_frames = frame;
+}
+
+void pop_active_trig(struct active_trig_frame *frame)
+{
+  struct active_trig_frame **pp;
+
+  for (pp = &active_trig_frames; *pp; pp = &(*pp)->next) {
+    if (*pp == frame) {
+      *pp = frame->next;
+      return;
+    }
+  }
+}
+
+int trig_is_active(const struct trig_data *trig)
+{
+  struct active_trig_frame *f;
+
+  for (f = active_trig_frames; f; f = f->next) {
+    if (f->trig == trig)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+/* Register a trigger-list walk's saved next pointer so extract_trigger()
+ * advances it before freeing a trigger removed while the walk is active. */
+void push_trig_walk(struct trig_walk_guard *guard, struct trig_data **next_ptr)
+{
+  guard->next_ptr = next_ptr;
+  guard->prev = active_trig_walks;
+  active_trig_walks = guard;
+}
+
+void pop_trig_walk(struct trig_walk_guard *guard)
+{
+  struct trig_walk_guard **pp;
+
+  for (pp = &active_trig_walks; *pp; pp = &(*pp)->prev) {
+    if (*pp == guard) {
+      *pp = guard->prev;
+      return;
+    }
+  }
+}
+
 /* Return memory used by a trigger. The command list is free'd when changed and
  * when shutting down. */
 void free_trigger(struct trig_data *trig)
@@ -94,6 +150,15 @@ void free_trigger(struct trig_data *trig)
 void extract_trigger(struct trig_data *trig)
 {
   struct trig_data *temp;
+  struct trig_walk_guard *walk;
+
+  if (trig->purged)
+    return;
+
+  for (walk = active_trig_walks; walk; walk = walk->prev) {
+    if (*walk->next_ptr == trig)
+      *walk->next_ptr = trig->next;
+  }
 
   if (GET_TRIG_WAIT(trig)) {
     event_cancel(GET_TRIG_WAIT(trig));
@@ -104,6 +169,15 @@ void extract_trigger(struct trig_data *trig)
 
   /* walk the trigger list and remove this one */
   REMOVE_FROM_LIST(trig, trigger_list, next_in_world);
+
+  /* A trigger can detach itself (or be detached by a nested script) while
+   * script_driver_default() is still executing it.  Defer free_trigger()
+   * until the driver unwinds so remaining lines and cleanup do not write
+   * into freed memory. */
+  if (trig_is_active(trig)) {
+    trig->purged = TRUE;
+    return;
+  }
 
   free_trigger(trig);
 }

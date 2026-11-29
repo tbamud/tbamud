@@ -1,0 +1,895 @@
+/* Regression tests for detaching a trigger while it is executing in
+ * script_driver_default() or while dg_triggers.c is walking TRIGGERS(). */
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "unity.h"
+
+#include "conf.h"
+#include "sysdep.h"
+#include "structs.h"
+#include "utils.h"
+#include "comm.h"
+#include "interpreter.h"
+#include "handler.h"
+#include "db.h"
+#include "dg_scripts.h"
+#include "dg_event.h"
+
+/* Globals shared with test_stubs.c / dg_scripts.c */
+extern struct room_data *world;
+extern room_rnum top_of_world;
+extern struct char_data *character_list;
+extern struct obj_data *object_list;
+extern struct index_data *mob_index;
+extern struct index_data *obj_index;
+extern struct obj_data *obj_proto;
+extern struct config_data config_info;
+extern FILE *logfile;
+
+struct index_data **trig_index = NULL;
+int top_of_trigt = 0;
+struct trig_data *trigger_list = NULL;
+struct char_data *mob_proto = NULL;
+struct zone_data *zone_table = NULL;
+int dg_owner_purged = 0;
+long max_mob_id = MOB_ID_BASE;
+long max_obj_id = OBJ_ID_BASE;
+const char *dirs[] = { "north", "east", "south", "west", "up", "down", "\n" };
+const int rev_dir[] = { 2, 3, 0, 1, 5, 4 };
+struct time_info_data time_info;
+
+/* Test fixtures and recorded commands */
+static struct room_data test_rooms[2];
+static struct char_data test_mob;
+static struct char_data test_actor;
+static struct char_data test_helper_mob;
+static struct obj_data test_obj;
+static struct char_data test_mob_protos[2];
+static struct index_data test_mob_index[2];
+static int lookup_inited = 0;
+
+static char recorded_cmds[16][MAX_INPUT_LENGTH];
+static int recorded_cmd_count = 0;
+static int wait_events_created = 0;
+
+/* Nested detach callback hook for command_interpreter */
+static struct char_data *nested_target = NULL;
+static struct trig_data *nested_inner_trig = NULL;
+
+/* Lightweight string helpers normally in interpreter.c */
+void skip_spaces(char **string)
+{
+  for (; **string && **string != '\t' && isspace((unsigned char)**string); (*string)++)
+    ;
+}
+
+char *any_one_arg(char *argument, char *first_arg)
+{
+  skip_spaces(&argument);
+  while (*argument && !isspace((unsigned char)*argument)) {
+    *(first_arg++) = LOWER(*argument);
+    argument++;
+  }
+  *first_arg = '\0';
+  return argument;
+}
+
+char *one_argument(char *argument, char *first_arg)
+{
+  return any_one_arg(argument, first_arg);
+}
+
+char *two_arguments(char *argument, char *first_arg, char *second_arg)
+{
+  return one_argument(one_argument(argument, first_arg), second_arg);
+}
+
+void half_chop(char *string, char *arg1, char *arg2)
+{
+  char *temp;
+
+  temp = any_one_arg(string, arg1);
+  skip_spaces(&temp);
+  if (arg2 != temp)
+    memmove(arg2, temp, strlen(temp) + 1);
+}
+
+/* Lightweight variable helpers normally in dg_variables.c */
+void add_var(struct trig_var_data **var_list, const char *name, const char *value, long id)
+{
+  struct trig_var_data *vd;
+
+  for (vd = *var_list; vd; vd = vd->next) {
+    if (!str_cmp(vd->name, name) && (vd->context == id || vd->context == 0)) {
+      free(vd->value);
+      vd->value = strdup(value ? value : "");
+      return;
+    }
+  }
+
+  CREATE(vd, struct trig_var_data, 1);
+  vd->name = strdup(name);
+  vd->value = strdup(value ? value : "");
+  vd->context = id;
+  vd->next = *var_list;
+  *var_list = vd;
+}
+
+void var_subst(void *go, struct script_data *sc, trig_data *trig,
+               int type, char *line, char *buf)
+{
+  char *src = line;
+  char *dst = buf;
+  char *end = buf + MAX_INPUT_LENGTH - 1;
+
+  while (*src && dst < end) {
+    if (*src == '%') {
+      char *close = strchr(src + 1, '%');
+      if (close) {
+        size_t len = (size_t)(close - (src + 1));
+        char token[MAX_INPUT_LENGTH];
+        char repl[MAX_INPUT_LENGTH];
+
+        if (len >= sizeof(token))
+          len = sizeof(token) - 1;
+        memcpy(token, src + 1, len);
+        token[len] = '\0';
+        repl[0] = '\0';
+
+        if (!str_cmp(token, "self.id")) {
+          long id = 0;
+          if (type == MOB_TRIGGER)
+            id = char_script_id((struct char_data *)go);
+          else if (type == OBJ_TRIGGER)
+            id = obj_script_id((struct obj_data *)go);
+          else if (type == WLD_TRIGGER)
+            id = room_script_id((struct room_data *)go);
+          snprintf(repl, sizeof(repl), "%ld", id);
+        } else {
+          struct trig_var_data *vd = NULL;
+          if (trig) {
+            for (vd = GET_TRIG_VARS(trig); vd; vd = vd->next)
+              if (!str_cmp(vd->name, token))
+                break;
+          }
+          if (!vd && sc) {
+            for (vd = sc->global_vars; vd; vd = vd->next)
+              if (!str_cmp(vd->name, token) &&
+                  (vd->context == 0 || vd->context == sc->context))
+                break;
+          }
+          if (vd && vd->value)
+            snprintf(repl, sizeof(repl), "%s", vd->value);
+        }
+
+        len = strlen(repl);
+        if (dst + len > end)
+          len = (size_t)(end - dst);
+        memcpy(dst, repl, len);
+        dst += len;
+        src = close + 1;
+        continue;
+      }
+    }
+    *dst++ = *src++;
+  }
+  *dst = '\0';
+}
+
+/* Minimal overrides for external symbols reached from dg_scripts.c / dg_triggers.c */
+int script_command_interpreter(struct char_data *ch, char *argument)
+{
+  (void)ch;
+  (void)argument;
+  return 0;
+}
+
+void command_interpreter(struct char_data *ch, char *argument)
+{
+  (void)ch;
+  if (recorded_cmd_count < 16) {
+    snprintf(recorded_cmds[recorded_cmd_count], MAX_INPUT_LENGTH, "%s", argument);
+    recorded_cmd_count++;
+  }
+  if (!strcmp(argument, "trigger_nested_detach") && nested_target && nested_inner_trig) {
+    struct char_data *helper = &test_helper_mob;
+    script_driver(&helper, nested_inner_trig, MOB_TRIGGER, TRIG_NEW);
+  }
+}
+
+void obj_command_interpreter(struct obj_data *obj, char *argument)
+{
+  if (recorded_cmd_count < 16) {
+    snprintf(recorded_cmds[recorded_cmd_count], MAX_INPUT_LENGTH, "%s", argument);
+    recorded_cmd_count++;
+  }
+  if (!strcmp(argument, "simulate_opurge_self") && obj) {
+    dg_owner_purged = 1;
+    if (SCRIPT(obj))
+      extract_script(obj, OBJ_TRIGGER);
+  }
+}
+
+void wld_command_interpreter(struct room_data *room, char *argument)
+{
+  (void)room;
+  if (recorded_cmd_count < 16) {
+    snprintf(recorded_cmds[recorded_cmd_count], MAX_INPUT_LENGTH, "%s", argument);
+    recorded_cmd_count++;
+  }
+}
+
+void do_dg_cast(void *go, struct script_data *sc, trig_data *trig, int type, char *cmd)
+{
+  (void)go; (void)sc; (void)trig; (void)type; (void)cmd;
+}
+
+void do_dg_affect(void *go, struct script_data *sc, trig_data *trig, int type, char *cmd)
+{
+  (void)go; (void)sc; (void)trig; (void)type; (void)cmd;
+}
+
+struct event *event_create(EVENTFUNC(*func), void *event_obj, long when)
+{
+  struct event *ev = calloc(1, sizeof(*ev));
+  (void)func; (void)when;
+  ev->event_obj = event_obj;
+  wait_events_created++;
+  return ev;
+}
+
+void event_cancel(struct event *event)
+{
+  if (!event)
+    return;
+  if (event->event_obj)
+    free(event->event_obj);
+  free(event);
+}
+
+int valid_dg_target(struct char_data *ch, int bitvector)
+{
+  (void)ch; (void)bitvector;
+  return TRUE;
+}
+
+int can_see_char(struct char_data *ch, struct char_data *vict)
+{
+  (void)ch; (void)vict;
+  return TRUE;
+}
+
+int isname(const char *str, const char *namelist)
+{
+  return str && namelist && !str_cmp(str, namelist);
+}
+
+room_rnum real_room(room_vnum vnum)
+{
+  room_rnum r;
+  for (r = 0; r <= top_of_world; r++) {
+    if (world[r].number == vnum)
+      return r;
+  }
+  return NOWHERE;
+}
+
+int is_number(const char *str)
+{
+  if (!str || !*str)
+    return 0;
+  if (*str == '+' || *str == '-')
+    str++;
+  if (!*str)
+    return 0;
+  for (; *str; str++)
+    if (!isdigit((unsigned char)*str))
+      return 0;
+  return 1;
+}
+
+int get_number(char **name)
+{
+  (void)name;
+  return 1;
+}
+
+room_rnum obj_room(struct obj_data *obj)
+{
+  return obj ? obj->in_room : NOWHERE;
+}
+
+struct char_data *get_char_room_vis(struct char_data *ch, char *name, int *number)
+{
+  (void)ch; (void)name; (void)number;
+  return NULL;
+}
+
+struct obj_data *get_obj_in_list_vis(struct char_data *ch, char *name, int *number,
+                                     struct obj_data *list)
+{
+  (void)ch; (void)name; (void)number; (void)list;
+  return NULL;
+}
+
+/* Prototype and trigger builders */
+static struct cmdlist_element *build_cmdlist(const char *const *lines, int count)
+{
+  struct cmdlist_element *head = NULL, *tail = NULL;
+  int i;
+
+  for (i = 0; i < count; i++) {
+    struct cmdlist_element *el = calloc(1, sizeof(*el));
+    el->cmd = strdup(lines[i]);
+    if (!head)
+      head = tail = el;
+    else {
+      tail->next = el;
+      tail = el;
+    }
+  }
+  return head;
+}
+
+static void free_cmdlist(struct cmdlist_element *cl)
+{
+  while (cl) {
+    struct cmdlist_element *next = cl->next;
+    free(cl->cmd);
+    free(cl);
+    cl = next;
+  }
+}
+
+static int register_trig_proto(trig_vnum vnum, const char *name, byte attach_type,
+                               long trig_type, int narg, const char *arglist,
+                               const char *const *lines, int line_count)
+{
+  int rnum = top_of_trigt;
+  struct index_data *idx = calloc(1, sizeof(*idx));
+  struct trig_data *proto = calloc(1, sizeof(*proto));
+
+  trig_index = realloc(trig_index, (size_t)(top_of_trigt + 1) * sizeof(*trig_index));
+  idx->vnum = vnum;
+  idx->number = 0;
+  idx->proto = proto;
+
+  proto->nr = rnum;
+  proto->attach_type = attach_type;
+  proto->name = strdup(name);
+  proto->trigger_type = trig_type;
+  proto->narg = narg;
+  proto->arglist = arglist ? strdup(arglist) : NULL;
+  proto->cmdlist = build_cmdlist(lines, line_count);
+
+  trig_index[rnum] = idx;
+  top_of_trigt++;
+  return rnum;
+}
+
+static struct trig_data *instantiate_trig(int rnum)
+{
+  struct trig_data *proto = trig_index[rnum]->proto;
+  struct trig_data *t = calloc(1, sizeof(*t));
+
+  t->nr = proto->nr;
+  t->attach_type = proto->attach_type;
+  t->name = strdup(proto->name);
+  t->trigger_type = proto->trigger_type;
+  t->cmdlist = proto->cmdlist;
+  t->narg = proto->narg;
+  if (proto->arglist)
+    t->arglist = strdup(proto->arglist);
+
+  trig_index[rnum]->number++;
+  return t;
+}
+
+struct trig_data *read_trigger(int nr)
+{
+  if (nr < 0 || nr >= top_of_trigt || !trig_index[nr])
+    return NULL;
+  return instantiate_trig(nr);
+}
+
+static struct trig_data *attach_trig_to_mob(struct char_data *ch, int rnum)
+{
+  struct trig_data *t = instantiate_trig(rnum);
+  if (!SCRIPT(ch))
+    CREATE(SCRIPT(ch), struct script_data, 1);
+  add_trigger(SCRIPT(ch), t, -1);
+  return t;
+}
+
+static struct trig_data *attach_trig_to_obj(struct obj_data *obj, int rnum)
+{
+  struct trig_data *t = instantiate_trig(rnum);
+  if (!SCRIPT(obj))
+    CREATE(SCRIPT(obj), struct script_data, 1);
+  add_trigger(SCRIPT(obj), t, -1);
+  return t;
+}
+
+static void reset_trig_index(void)
+{
+  int i;
+  for (i = 0; i < top_of_trigt; i++) {
+    free_cmdlist(trig_index[i]->proto->cmdlist);
+    free_trigger(trig_index[i]->proto);
+    free(trig_index[i]);
+  }
+  free(trig_index);
+  trig_index = NULL;
+  top_of_trigt = 0;
+}
+
+void setUp(void)
+{
+  logfile = stderr;
+  if (!lookup_inited) {
+    init_lookup_table();
+    lookup_inited = 1;
+  }
+
+  recorded_cmd_count = 0;
+  wait_events_created = 0;
+  dg_owner_purged = 0;
+  nested_target = NULL;
+  nested_inner_trig = NULL;
+  trigger_list = NULL;
+
+  memset(&config_info, 0, sizeof(config_info));
+  config_info.play.script_players = TRUE;
+
+  memset(test_rooms, 0, sizeof(test_rooms));
+  test_rooms[0].number = 8300;
+  test_rooms[0].name = "Sea";
+  world = test_rooms;
+  top_of_world = 0;
+
+  memset(test_mob_index, 0, sizeof(test_mob_index));
+  test_mob_index[0].vnum = 8301;
+  test_mob_index[1].vnum = 8302;
+  mob_index = test_mob_index;
+  mob_proto = test_mob_protos;
+
+  memset(&test_mob, 0, sizeof(test_mob));
+  test_mob.nr = 0;
+  test_mob.in_room = 0;
+  test_mob.player.short_descr = "a small fish";
+  test_mob.player.name = "small fish";
+  test_mob.char_specials.position = POS_STANDING;
+  SET_BIT_AR(MOB_FLAGS(&test_mob), MOB_ISNPC);
+
+  memset(&test_actor, 0, sizeof(test_actor));
+  test_actor.nr = 0;
+  test_actor.in_room = 0;
+  test_actor.player.short_descr = "another small fish";
+  test_actor.player.name = "small fish";
+  test_actor.char_specials.position = POS_STANDING;
+  SET_BIT_AR(MOB_FLAGS(&test_actor), MOB_ISNPC);
+
+  memset(&test_helper_mob, 0, sizeof(test_helper_mob));
+  test_helper_mob.nr = 1;
+  test_helper_mob.in_room = 0;
+  test_helper_mob.player.short_descr = "a large fish";
+  test_helper_mob.player.name = "large fish";
+  test_helper_mob.char_specials.position = POS_STANDING;
+  SET_BIT_AR(MOB_FLAGS(&test_helper_mob), MOB_ISNPC);
+
+  test_mob.next = &test_actor;
+  test_actor.next = &test_helper_mob;
+  test_helper_mob.next = NULL;
+  character_list = &test_mob;
+
+  test_mob.next_in_room = &test_actor;
+  test_actor.next_in_room = NULL;
+  test_rooms[0].people = &test_mob;
+
+  memset(&test_obj, 0, sizeof(test_obj));
+  test_obj.item_number = NOTHING;
+  test_obj.in_room = 0;
+  test_obj.worn_on = NOWHERE;
+  test_obj.short_description = "a test object";
+  test_obj.name = "test object";
+  test_obj.next = NULL;
+  object_list = &test_obj;
+  test_rooms[0].contents = &test_obj;
+
+  /* Register script IDs in dg_scripts.c's real lookup table */
+  (void)char_script_id(&test_mob);
+  (void)char_script_id(&test_actor);
+  (void)char_script_id(&test_helper_mob);
+  (void)obj_script_id(&test_obj);
+}
+
+void tearDown(void)
+{
+  if (SCRIPT(&test_mob))
+    extract_script(&test_mob, MOB_TRIGGER);
+  if (SCRIPT(&test_actor))
+    extract_script(&test_actor, MOB_TRIGGER);
+  if (SCRIPT(&test_helper_mob))
+    extract_script(&test_helper_mob, MOB_TRIGGER);
+  if (SCRIPT(&test_obj))
+    extract_script(&test_obj, OBJ_TRIGGER);
+  if (SCRIPT(&test_rooms[0]))
+    extract_script(&test_rooms[0], WLD_TRIGGER);
+  TEST_ASSERT_NULL(trigger_list);
+  if (test_mob.script_id)
+    remove_from_lookup_table(test_mob.script_id);
+  if (test_actor.script_id)
+    remove_from_lookup_table(test_actor.script_id);
+  if (test_helper_mob.script_id)
+    remove_from_lookup_table(test_helper_mob.script_id);
+  if (test_obj.script_id)
+    remove_from_lookup_table(test_obj.script_id);
+  reset_trig_index();
+  character_list = NULL;
+  object_list = NULL;
+  world = NULL;
+  logfile = NULL;
+}
+
+/* Reproduces Zone 83 trigger #8301 (Small Fish Schooling):
+ * detach all %self.id% inside an if/end block. */
+static void test_self_detach_all_inside_if_block(void)
+{
+  static const char *const lines[] = {
+    "if 1",
+    "  follow small",
+    "  detach all %self.id%",
+    "end"
+  };
+  struct char_data *ch = &test_mob;
+  int rnum = register_trig_proto(8301, "Small Fish Schooling", MOB_TRIGGER,
+                                 MTRIG_GREET_ALL, 100, NULL, lines, 4);
+  struct trig_data *t = attach_trig_to_mob(ch, rnum);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NULL(SCRIPT(ch));
+  TEST_ASSERT_NULL(trigger_list);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rnum]->number);
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("follow small", recorded_cmds[0]);
+}
+
+/* Triggers like #59 and #1388 run commands and `return 0` after detaching
+ * themselves; both must execute cleanly before the trigger is freed. */
+static void test_self_detach_preserves_following_commands_and_return(void)
+{
+  static const char *const lines[] = {
+    "if 1",
+    "  detach 59 %self.id%",
+    "  say detached",
+    "  return 0",
+    "end"
+  };
+  struct char_data *ch = &test_mob;
+  int rnum = register_trig_proto(59, "Self Detach Return", MOB_TRIGGER,
+                                 MTRIG_GREET_ALL, 100, NULL, lines, 5);
+  struct trig_data *t = attach_trig_to_mob(ch, rnum);
+
+  TEST_ASSERT_EQUAL_INT(0, script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NULL(SCRIPT(ch));
+  TEST_ASSERT_NULL(trigger_list);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rnum]->number);
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say detached", recorded_cmds[0]);
+}
+
+/* Detaching only the running trigger when another trigger remains attached
+ * leaves SCRIPT(ch) non-NULL; the detached trigger must still be freed once
+ * on exit without touching the sibling trigger. */
+static void test_self_detach_single_trigger_keeps_sibling(void)
+{
+  static const char *const lines_self[] = {
+    "detach 100 %self.id%",
+    "return 0"
+  };
+  static const char *const lines_other[] = {
+    "say sibling"
+  };
+  struct char_data *ch = &test_mob;
+  int r_self = register_trig_proto(100, "Self", MOB_TRIGGER,
+                                   MTRIG_COMMAND, 100, "test", lines_self, 2);
+  int r_other = register_trig_proto(101, "Sibling", MOB_TRIGGER,
+                                    MTRIG_COMMAND, 100, "test", lines_other, 1);
+  struct trig_data *t_self = attach_trig_to_mob(ch, r_self);
+  struct trig_data *t_other = attach_trig_to_mob(ch, r_other);
+
+  TEST_ASSERT_EQUAL_INT(0, script_driver(&ch, t_self, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NOT_NULL(SCRIPT(ch));
+  TEST_ASSERT_EQUAL_PTR(t_other, TRIGGERS(SCRIPT(ch)));
+  TEST_ASSERT_NULL(t_other->next);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_self]->number);
+  TEST_ASSERT_EQUAL_INT(1, trig_index[r_other]->number);
+}
+
+/* After `detach all %self.id%` frees SCRIPT(ch), subsequent script commands
+ * (`global`, `unset`, `context`, `attach`) must not dereference freed `sc`. */
+static void test_self_detach_all_followed_by_sc_commands_and_reattach(void)
+{
+  static const char *const lines_main[] = {
+    "set foo bar",
+    "detach all %self.id%",
+    "global foo",
+    "unset foo",
+    "context 5",
+    "attach 201 %self.id%"
+  };
+  static const char *const lines_new[] = {
+    "say reattached"
+  };
+  struct char_data *ch = &test_mob;
+  int r_main = register_trig_proto(200, "DetachAndReattach", MOB_TRIGGER,
+                                   MTRIG_GREET_ALL, 100, NULL, lines_main, 6);
+  int r_new = register_trig_proto(201, "Replacement", MOB_TRIGGER,
+                                  MTRIG_GREET_ALL, 100, NULL, lines_new, 1);
+  struct trig_data *t = attach_trig_to_mob(ch, r_main);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NOT_NULL(SCRIPT(ch));
+  TEST_ASSERT_NOT_NULL(TRIGGERS(SCRIPT(ch)));
+  TEST_ASSERT_EQUAL_INT(r_new, TRIGGERS(SCRIPT(ch))->nr);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_main]->number);
+  TEST_ASSERT_EQUAL_INT(1, trig_index[r_new]->number);
+}
+
+/* A trigger that detaches itself and then hits `wait` must not enqueue a
+ * wait event pointing at a detached trigger. */
+static void test_self_detach_followed_by_wait_does_not_schedule_event(void)
+{
+  static const char *const lines[] = {
+    "detach 300 %self.id%",
+    "wait 5 s",
+    "say never"
+  };
+  struct char_data *ch = &test_mob;
+  int rnum = register_trig_proto(300, "DetachWait", MOB_TRIGGER,
+                                 MTRIG_GREET_ALL, 100, NULL, lines, 3);
+  struct trig_data *t = attach_trig_to_mob(ch, rnum);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_EQUAL_INT(0, wait_events_created);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+  TEST_ASSERT_NULL(SCRIPT(ch));
+  TEST_ASSERT_NULL(trigger_list);
+}
+
+/* greet_mtrigger() walks TRIGGERS(SCRIPT(ch)); if trigger 1 detaches all,
+ * trigger 2 is freed immediately and the walk must stop without reading it. */
+static void test_greet_mtrigger_survives_detach_all(void)
+{
+  static const char *const lines1[] = {
+    "say first",
+    "detach all %self.id%"
+  };
+  static const char *const lines2[] = {
+    "say second"
+  };
+  int r1 = register_trig_proto(400, "Greet1", MOB_TRIGGER,
+                               MTRIG_GREET_ALL, 100, NULL, lines1, 2);
+  int r2 = register_trig_proto(401, "Greet2", MOB_TRIGGER,
+                               MTRIG_GREET_ALL, 100, NULL, lines2, 1);
+
+  attach_trig_to_mob(&test_mob, r1);
+  attach_trig_to_mob(&test_mob, r2);
+
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_NULL(SCRIPT(&test_mob));
+  TEST_ASSERT_NULL(trigger_list);
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say first", recorded_cmds[0]);
+}
+
+/* If trigger 1 detaches trigger 2 during greet_mtrigger(), the walk must
+ * advance past freed trigger 2 and still run trigger 3. */
+static void test_greet_mtrigger_skips_detached_successor(void)
+{
+  static const char *const lines1[] = {
+    "say first",
+    "detach 411 %self.id%"
+  };
+  static const char *const lines2[] = {
+    "say second"
+  };
+  static const char *const lines3[] = {
+    "say third"
+  };
+  int r1 = register_trig_proto(410, "Greet1", MOB_TRIGGER,
+                               MTRIG_GREET_ALL, 100, NULL, lines1, 2);
+  int r2 = register_trig_proto(411, "Greet2", MOB_TRIGGER,
+                               MTRIG_GREET_ALL, 100, NULL, lines2, 1);
+  int r3 = register_trig_proto(412, "Greet3", MOB_TRIGGER,
+                               MTRIG_GREET_ALL, 100, NULL, lines3, 1);
+
+  attach_trig_to_mob(&test_mob, r1);
+  attach_trig_to_mob(&test_mob, r2);
+  attach_trig_to_mob(&test_mob, r3);
+
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say first", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say third", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r2]->number);
+}
+
+/* command_mtrigger() and cmd_otrig() continue walking TRIGGERS() when a
+ * matching trigger returns 0; if that trigger detached itself, the walk
+ * must still reach the next trigger without dereferencing the freed one. */
+static void test_command_triggers_survive_self_detach_returning_zero(void)
+{
+  static const char *const lines_m1[] = {
+    "say mob_first",
+    "detach 500 %self.id%",
+    "return 0"
+  };
+  static const char *const lines_m2[] = {
+    "say mob_second",
+    "return 1"
+  };
+  static const char *const lines_o1[] = {
+    "say obj_first",
+    "detach 502 %self.id%",
+    "return 0"
+  };
+  static const char *const lines_o2[] = {
+    "say obj_second",
+    "return 1"
+  };
+  int rm1 = register_trig_proto(500, "MobCmd1", MOB_TRIGGER,
+                                MTRIG_COMMAND, 100, "poke", lines_m1, 3);
+  int rm2 = register_trig_proto(501, "MobCmd2", MOB_TRIGGER,
+                                MTRIG_COMMAND, 100, "poke", lines_m2, 2);
+  int ro1 = register_trig_proto(502, "ObjCmd1", OBJ_TRIGGER,
+                                OTRIG_COMMAND, 7, "poke", lines_o1, 3);
+  int ro2 = register_trig_proto(503, "ObjCmd2", OBJ_TRIGGER,
+                                OTRIG_COMMAND, 7, "poke", lines_o2, 2);
+  char cmd_buf[] = "poke";
+  char arg_buf[] = "";
+
+  attach_trig_to_mob(&test_mob, rm1);
+  attach_trig_to_mob(&test_mob, rm2);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say mob_first", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say mob_second", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rm1]->number);
+  TEST_ASSERT_EQUAL_INT(1, trig_index[rm2]->number);
+
+  recorded_cmd_count = 0;
+  attach_trig_to_obj(&test_obj, ro1);
+  attach_trig_to_obj(&test_obj, ro2);
+  TEST_ASSERT_EQUAL_INT(1, cmd_otrig(&test_obj, &test_actor, cmd_buf, arg_buf, 1));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say obj_first", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say obj_second", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[ro1]->number);
+  TEST_ASSERT_EQUAL_INT(1, trig_index[ro2]->number);
+}
+
+/* Nested script execution detaching an outer executing trigger must defer
+ * freeing the outer trigger until the outer script_driver_default() returns. */
+static void test_nested_script_detaching_outer_trigger(void)
+{
+  char detach_cmd[64];
+  const char *lines_inner[1];
+  static const char *const lines_outer[] = {
+    "if 1",
+    "  trigger_nested_detach",
+    "  say outer_after",
+    "end"
+  };
+  struct char_data *outer_ch = &test_mob;
+  int r_outer;
+  int r_inner;
+  struct trig_data *t_outer;
+  struct trig_data *t_inner;
+
+  snprintf(detach_cmd, sizeof(detach_cmd), "detach all %ld", char_script_id(outer_ch));
+  lines_inner[0] = detach_cmd;
+
+  r_outer = register_trig_proto(600, "Outer", MOB_TRIGGER,
+                                MTRIG_GREET_ALL, 100, NULL, lines_outer, 4);
+  r_inner = register_trig_proto(601, "Inner", MOB_TRIGGER,
+                                MTRIG_GREET_ALL, 100, NULL, lines_inner, 1);
+  t_outer = attach_trig_to_mob(outer_ch, r_outer);
+  t_inner = attach_trig_to_mob(&test_helper_mob, r_inner);
+
+  nested_target = outer_ch;
+  nested_inner_trig = t_inner;
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&outer_ch, t_outer, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NULL(SCRIPT(outer_ch));
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_outer]->number);
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("trigger_nested_detach", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say outer_after", recorded_cmds[1]);
+}
+
+/* timer_otrigger() and leave_otrigger() survive a trigger detaching itself,
+ * and an object trigger that purges its own object frees its deferred
+ * trig_data on the dg_owner_purged early-return path without leaking. */
+static void test_obj_timer_leave_and_owner_purged_paths(void)
+{
+  static const char *const lines_t1[] = {
+    "say timer1",
+    "detach 700 %self.id%"
+  };
+  static const char *const lines_t2[] = {
+    "say timer2"
+  };
+  static const char *const lines_l1[] = {
+    "say leave1",
+    "detach 702 %self.id%"
+  };
+  static const char *const lines_l2[] = {
+    "say leave2",
+    "return 0"
+  };
+  static const char *const lines_purge[] = {
+    "simulate_opurge_self",
+    "say never_after_purge"
+  };
+  struct obj_data *obj = &test_obj;
+  int rt1 = register_trig_proto(700, "Timer1", OBJ_TRIGGER,
+                                OTRIG_TIMER, 100, NULL, lines_t1, 2);
+  int rt2 = register_trig_proto(701, "Timer2", OBJ_TRIGGER,
+                                OTRIG_TIMER, 100, NULL, lines_t2, 1);
+  int rl1 = register_trig_proto(702, "Leave1", OBJ_TRIGGER,
+                                OTRIG_LEAVE, 100, NULL, lines_l1, 2);
+  int rl2 = register_trig_proto(703, "Leave2", OBJ_TRIGGER,
+                                OTRIG_LEAVE, 100, NULL, lines_l2, 2);
+  int rp  = register_trig_proto(704, "PurgeSelf", OBJ_TRIGGER,
+                                OTRIG_TIMER, 100, NULL, lines_purge, 2);
+  struct trig_data *tp;
+
+  attach_trig_to_obj(&test_obj, rt1);
+  attach_trig_to_obj(&test_obj, rt2);
+  timer_otrigger(&test_obj);
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say timer1", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say timer2", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rt1]->number);
+  extract_script(&test_obj, OBJ_TRIGGER);
+
+  recorded_cmd_count = 0;
+  attach_trig_to_obj(&test_obj, rl1);
+  attach_trig_to_obj(&test_obj, rl2);
+  TEST_ASSERT_EQUAL_INT(0, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say leave1", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say leave2", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rl1]->number);
+  extract_script(&test_obj, OBJ_TRIGGER);
+
+  recorded_cmd_count = 0;
+  tp = attach_trig_to_obj(obj, rp);
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&obj, tp, OBJ_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_NULL(obj);
+  TEST_ASSERT_NULL(SCRIPT(&test_obj));
+  TEST_ASSERT_NULL(trigger_list);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[rp]->number);
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_opurge_self", recorded_cmds[0]);
+}
+
+int main(void)
+{
+  UNITY_BEGIN();
+  RUN_TEST(test_self_detach_all_inside_if_block);
+  RUN_TEST(test_self_detach_preserves_following_commands_and_return);
+  RUN_TEST(test_self_detach_single_trigger_keeps_sibling);
+  RUN_TEST(test_self_detach_all_followed_by_sc_commands_and_reattach);
+  RUN_TEST(test_self_detach_followed_by_wait_does_not_schedule_event);
+  RUN_TEST(test_greet_mtrigger_survives_detach_all);
+  RUN_TEST(test_greet_mtrigger_skips_detached_successor);
+  RUN_TEST(test_command_triggers_survive_self_detach_returning_zero);
+  RUN_TEST(test_nested_script_detaching_outer_trigger);
+  RUN_TEST(test_obj_timer_leave_and_owner_purged_paths);
+  return UNITY_END();
+}

@@ -2188,7 +2188,7 @@ static void process_unset(struct script_data *sc, trig_data *trig, char *cmd)
     return;
   }
 
-  if (!remove_var(&(sc->global_vars), var))
+  if (!sc || !remove_var(&(sc->global_vars), var))
     remove_var(&GET_TRIG_VARS(trig), var);
 }
 
@@ -2224,7 +2224,7 @@ static void process_remote(struct script_data *sc, trig_data *trig, char *cmd)
     if (!str_cmp(vd->name, buf))
       break;
 
-  if (!vd)
+  if (!vd && sc)
     for (vd = sc->global_vars; vd; vd = vd->next)
       if (!str_cmp(vd->name, var) &&
           (vd->context==0 || vd->context==sc->context))
@@ -2424,7 +2424,7 @@ static void process_rdelete(struct script_data *sc, trig_data *trig, char *cmd)
   /* find the global */
   for (vd = sc_remote->global_vars; vd; vd_prev = vd, vd = vd->next)
     if (!str_cmp(vd->name, var) &&
-        (vd->context==0 || vd->context==sc->context))
+        (vd->context==0 || (sc && vd->context==sc->context)))
       break;
 
   if (!vd) return; /* the variable doesn't exist, or is the wrong context */
@@ -2465,6 +2465,9 @@ static void process_global(struct script_data *sc, trig_data *trig, char *cmd, l
     return;
   }
 
+  if (!sc)
+    return;
+
   add_var(&(sc->global_vars), vd->name, vd->value, id);
   remove_var(&GET_TRIG_VARS(trig), vd->name);
 }
@@ -2484,7 +2487,8 @@ static void process_context(struct script_data *sc, trig_data *trig, char *cmd)
     return;
   }
 
-  sc->context = atol(var);
+  if (sc)
+    sc->context = atol(var);
 }
 
 static void extract_value(struct script_data *sc, trig_data *trig, char *cmd)
@@ -2556,7 +2560,7 @@ static void dg_letter_value(struct script_data *sc, trig_data *trig, char *cmd)
 
   *junk = string[num-1];
   *(junk+1) = '\0';
-  add_var(&GET_TRIG_VARS(trig), varname, junk, sc->context);
+  add_var(&GET_TRIG_VARS(trig), varname, junk, sc ? sc->context : 0);
 }
 
 /* This is the core driver for scripts.
@@ -2575,6 +2579,16 @@ static void dg_letter_value(struct script_data *sc, trig_data *trig, char *cmd)
  * int mode
      TRIG_NEW     just started from dg_triggers.c
      TRIG_RESTART restarted after a 'wait' */
+static struct script_data *script_of(void *go, int type)
+{
+  switch (type) {
+    case MOB_TRIGGER: return SCRIPT((char_data *) go);
+    case OBJ_TRIGGER: return SCRIPT((obj_data *) go);
+    case WLD_TRIGGER: return SCRIPT((room_data *) go);
+  }
+  return NULL;
+}
+
 int script_driver(void *go_adress, trig_data *trig, int type, int mode)
 {
   return script_driver_default(go_adress, trig, type, mode, 1);
@@ -2589,6 +2603,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
   char cmd[MAX_INPUT_LENGTH], *p;
   struct script_data *sc = 0;
   struct cmdlist_element *temp;
+  struct active_trig_frame trig_frame;
   void *go = NULL;
 
   void obj_command_interpreter(obj_data *obj, char *argument);
@@ -2637,11 +2652,13 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
   }
 
   depth++;
+  push_active_trig(&trig_frame, trig);
 
   if (mode == TRIG_NEW) {
     GET_TRIG_DEPTH(trig) = 1;
     GET_TRIG_LOOPS(trig) = 0;
-    sc->context = 0;
+    if (sc)
+      sc->context = 0;
   }
 
   dg_owner_purged = 0;
@@ -2705,8 +2722,11 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         GET_TRIG_LOOPS(trig)++;
         if (cl->loops == 30) {
           cl->loops = 0;
+          if (trig->purged)
+            break;
           process_wait(go, trig, type, "wait 1", cl);
-           depth--;
+          pop_active_trig(&trig_frame);
+          depth--;
           return ret_val;
         }
           if (GET_TRIG_LOOPS(trig) >= 100) {
@@ -2744,14 +2764,20 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
       else if (!strn_cmp(cmd, "halt", 4))
         break;
 
-      else if (!strn_cmp(cmd, "dg_cast ", 8))
+      else if (!strn_cmp(cmd, "dg_cast ", 8)) {
         do_dg_cast(go, sc, trig, type, cmd);
+        sc = script_of(go, type);
+      }
 
-      else if (!strn_cmp(cmd, "dg_affect ", 10))
+      else if (!strn_cmp(cmd, "dg_affect ", 10)) {
         do_dg_affect(go, sc, trig, type, cmd);
+        sc = script_of(go, type);
+      }
 
-      else if (!strn_cmp(cmd, "global ", 7))
-        process_global(sc, trig, cmd, sc->context);
+      else if (!strn_cmp(cmd, "global ", 7)) {
+        if (sc)
+          process_global(sc, trig, cmd, sc->context);
+      }
 
       else if (!strn_cmp(cmd, "context ", 8))
         process_context(sc, trig, cmd);
@@ -2772,16 +2798,23 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         process_unset(sc, trig, cmd);
 
       else if (!strn_cmp(cmd, "wait ", 5)) {
+        if (trig->purged)
+          break;
         process_wait(go, trig, type, cmd, cl);
+        pop_active_trig(&trig_frame);
         depth--;
         return ret_val;
       }
 
-      else if (!strn_cmp(cmd, "attach ", 7))
+      else if (!strn_cmp(cmd, "attach ", 7)) {
         process_attach(go, sc, trig, type, cmd);
+        sc = script_of(go, type);
+      }
 
-      else if (!strn_cmp(cmd, "detach ", 7))
+      else if (!strn_cmp(cmd, "detach ", 7)) {
         process_detach(go, sc, trig, type, cmd);
+        sc = script_of(go, type);
+      }
 
       else {
         switch (type) {
@@ -2797,24 +2830,28 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
             break;
         }
         if (dg_owner_purged) {
+          pop_active_trig(&trig_frame);
+          if (trig->purged && !trig_is_active(trig))
+            free_trigger(trig);
           depth--;
           if (type == OBJ_TRIGGER)
             *(obj_data **)go_adress = NULL;
           return ret_val;
         }
+        sc = script_of(go, type);
       }
     }
   }
 
-  switch (type) { /* the script may have been detached */
-    case MOB_TRIGGER:    sc = SCRIPT((char_data *) go);           break;
-    case OBJ_TRIGGER:    sc = SCRIPT((obj_data *) go);            break;
-    case WLD_TRIGGER:    sc = SCRIPT((room_data *) go);    break;
+  pop_active_trig(&trig_frame);
+  if (trig->purged) {
+    if (!trig_is_active(trig))
+      free_trigger(trig);
+  } else {
+    free_varlist(GET_TRIG_VARS(trig));
+    GET_TRIG_VARS(trig) = NULL;
+    GET_TRIG_DEPTH(trig) = 0;
   }
-  if (sc)
-  free_varlist(GET_TRIG_VARS(trig));
-  GET_TRIG_VARS(trig) = NULL;
-  GET_TRIG_DEPTH(trig) = 0;
 
   depth--;
   return ret_val;

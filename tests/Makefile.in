@@ -34,7 +34,7 @@ STUBS_SRC  = test_stubs.c
 UTILS_SRC  = $(SRCDIR)/utils.c $(SRCDIR)/random.c
 
 # All test binaries
-TESTS = test_utils test_random test_interpreter test_class test_lists test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display
+TESTS = test_utils test_random test_interpreter test_class test_lists test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display test_dg_detach
 .PHONY: all test clean
 
 all: $(TESTS)
@@ -89,6 +89,13 @@ test_areas: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 # Section GC drops the rest of act.other.c beyond do_display().
 test_display: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
               $(SRCDIR)/act.other.c test_display.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
+
+# Exercises detaching triggers while script_driver_default() or dg_triggers.c
+# walks them; section GC drops unrelated commands and variable getters.
+test_dg_detach: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+                $(SRCDIR)/dg_handler.c $(SRCDIR)/dg_scripts.c \
+                $(SRCDIR)/dg_triggers.c test_dg_detach.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
 # ---------------------------------------------------------------------------

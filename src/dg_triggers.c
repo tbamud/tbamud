@@ -209,14 +209,18 @@ int greet_mtrigger(char_data *actor, int dir)
     return TRUE;
 
   for (ch = world[IN_ROOM(actor)].people; ch; ch = ch->next_in_room) {
+    struct trig_walk_guard walk;
+
     if (!SCRIPT_CHECK(ch, MTRIG_GREET | MTRIG_GREET_ALL) ||
         !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
         AFF_FLAGGED(ch, AFF_CHARM))
       continue;
 
+    next_trig = NULL;
+    push_trig_walk(&walk, &next_trig);
     for (t = TRIGGERS(SCRIPT(ch)); t; t = next_trig) {
-		next_trig = t->next;
-		if (((IS_SET(GET_TRIG_TYPE(t), MTRIG_GREET) && CAN_SEE(ch, actor)) ||
+      next_trig = t->next;
+      if (((IS_SET(GET_TRIG_TYPE(t), MTRIG_GREET) && CAN_SEE(ch, actor)) ||
            IS_SET(GET_TRIG_TYPE(t), MTRIG_GREET_ALL)) &&
           !GET_TRIG_DEPTH(t) && (rand_number(1, 100) <= GET_TRIG_NARG(t))) {
         if (dir>=0 && dir < DIR_COUNT)
@@ -229,6 +233,7 @@ int greet_mtrigger(char_data *actor, int dir)
         continue;
       }
     }
+    pop_trig_walk(&walk);
   }
   return final;
 }
@@ -297,7 +302,7 @@ int entry_mtrigger(char_data *ch)
 int command_mtrigger(char_data *actor, char *cmd, char *argument)
 {
   char_data *ch, *ch_next;
-  trig_data *t;
+  trig_data *t, *next_trig;
   char buf[MAX_INPUT_LENGTH];
 
   /* prevent people we like from becoming trapped :P */
@@ -309,7 +314,12 @@ int command_mtrigger(char_data *actor, char *cmd, char *argument)
 
     if (SCRIPT_CHECK(ch, MTRIG_COMMAND) && !AFF_FLAGGED(ch, AFF_CHARM) &&
        ((actor!=ch) || CONFIG_SCRIPT_PLAYERS)) {
-      for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
+      struct trig_walk_guard walk;
+
+      next_trig = NULL;
+      push_trig_walk(&walk, &next_trig);
+      for (t = TRIGGERS(SCRIPT(ch)); t; t = next_trig) {
+        next_trig = t->next;
         if (!TRIGGER_CHECK(t, MTRIG_COMMAND))
           continue;
 
@@ -327,10 +337,13 @@ int command_mtrigger(char_data *actor, char *cmd, char *argument)
           skip_spaces(&cmd);
           add_var(&GET_TRIG_VARS(t), "cmd", cmd, 0);
 
-          if (script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW))
+          if (script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW)) {
+            pop_trig_walk(&walk);
             return 1;
+          }
         }
       }
+      pop_trig_walk(&walk);
     }
   }
 
@@ -681,24 +694,29 @@ void random_otrigger(obj_data *obj)
 
 void timer_otrigger(struct obj_data *obj)
 {
-  trig_data *t;
+  trig_data *t, *next_trig;
+  struct trig_walk_guard walk;
 
   if (!SCRIPT_CHECK(obj, OTRIG_TIMER))
     return;
 
   /* Every timer trigger on the object fires, so this walk carries on where
-   * random_otrigger() and time_otrigger() break.  A script that purges its
-   * own object reaches extract_obj(), which frees the trigger list this loop
-   * is standing on.  script_driver() clears obj to say the object is gone,
-   * so check it before reading the current trigger's successor. */
-  for (t = TRIGGERS(SCRIPT(obj)); t; ) {
+   * random_otrigger() and time_otrigger() break.  A script may purge its own
+   * object or detach triggers from it, so guard next_trig and stop if obj is
+   * cleared. */
+  next_trig = NULL;
+  push_trig_walk(&walk, &next_trig);
+  for (t = TRIGGERS(SCRIPT(obj)); t; t = next_trig) {
+    next_trig = t->next;
     if (TRIGGER_CHECK(t, OTRIG_TIMER)) {
       script_driver(&obj, t, OBJ_TRIGGER, TRIG_NEW);
-      if (!obj)
+      if (!obj) {
+        pop_trig_walk(&walk);
         return;
+      }
     }
-    t = t->next;
   }
+  pop_trig_walk(&walk);
 
   return;
 }
@@ -731,21 +749,23 @@ int get_otrigger(obj_data *obj, char_data *actor)
 int cmd_otrig(obj_data *obj, char_data *actor, char *cmd,
               char *argument, int type)
 {
-  trig_data *t;
+  trig_data *t, *next_trig;
   char buf[MAX_INPUT_LENGTH];
 
-  if (obj && SCRIPT_CHECK(obj, OTRIG_COMMAND))
-    for (t = TRIGGERS(SCRIPT(obj)); t; ) {
-      if (!TRIGGER_CHECK(t, OTRIG_COMMAND)) {
-        t = t->next;
+  if (obj && SCRIPT_CHECK(obj, OTRIG_COMMAND)) {
+    struct trig_walk_guard walk;
+
+    next_trig = NULL;
+    push_trig_walk(&walk, &next_trig);
+    for (t = TRIGGERS(SCRIPT(obj)); t; t = next_trig) {
+      next_trig = t->next;
+      if (!TRIGGER_CHECK(t, OTRIG_COMMAND))
         continue;
-      }
 
       if (IS_SET(GET_TRIG_NARG(t), type) &&
           (!GET_TRIG_ARG(t) || !*GET_TRIG_ARG(t))) {
         mudlog(NRM, LVL_BUILDER, TRUE, "SYSERR: O-Command Trigger #%d has no text argument!",
           GET_TRIG_VNUM(t));
-        t = t->next;
         continue;
       }
 
@@ -759,17 +779,22 @@ int cmd_otrig(obj_data *obj, char_data *actor, char *cmd,
         skip_spaces(&cmd);
         add_var(&GET_TRIG_VARS(t), "cmd", cmd, 0);
 
-        if (script_driver(&obj, t, OBJ_TRIGGER, TRIG_NEW))
+        if (script_driver(&obj, t, OBJ_TRIGGER, TRIG_NEW)) {
+          pop_trig_walk(&walk);
           return 1;
+        }
 
         /* A trigger that returned zero has not claimed the command, so the
          * object's remaining triggers still get a look -- unless the script
          * purged the object, which freed them. */
-        if (!obj)
+        if (!obj) {
+          pop_trig_walk(&walk);
           return 0;
+        }
       }
-      t = t->next;
     }
+    pop_trig_walk(&walk);
+  }
 
   return 0;
 }
@@ -1008,11 +1033,17 @@ int leave_otrigger(room_data *room, char_data *actor, int dir)
     return 1;
 
   for (obj = room->contents; obj; obj = obj_next) {
+    trig_data *next_trig;
+    struct trig_walk_guard walk;
+
     obj_next = obj->next_content;
     if (!SCRIPT_CHECK(obj, OTRIG_LEAVE))
       continue;
 
-    for (t = TRIGGERS(SCRIPT(obj)); t; ) {
+    next_trig = NULL;
+    push_trig_walk(&walk, &next_trig);
+    for (t = TRIGGERS(SCRIPT(obj)); t; t = next_trig) {
+      next_trig = t->next;
       if (TRIGGER_CHECK(t, OTRIG_LEAVE) &&
           (rand_number(1, 100) <= GET_TRIG_NARG(t))) {
         if (dir>=0 && dir < DIR_COUNT)
@@ -1028,8 +1059,8 @@ int leave_otrigger(room_data *room, char_data *actor, int dir)
         if (!obj)
           break;
       }
-      t = t->next;
     }
+    pop_trig_walk(&walk);
   }
 
   return final;
