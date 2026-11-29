@@ -716,6 +716,104 @@ static void oedit_disp_menu(struct descriptor_data *d)
   OLC_MODE(d) = OEDIT_MAIN_MENU;
 }
 
+/* Update other open editors after delete_object(drnum) removes object dvnum
+ * and shifts higher object rnums down by one. */
+static void oedit_renumber_open_editors(struct descriptor_data *d,
+                                        obj_rnum drnum, obj_vnum dvnum)
+{
+  struct descriptor_data *dsc;
+  int i, k, cmd_no;
+
+  for (dsc = descriptor_list; dsc; dsc = dsc->next) {
+    if (dsc == d || !dsc->olc)
+      continue;
+
+    if (STATE(dsc) == CON_SEDIT && OLC_SHOP(dsc) && OLC_SHOP(dsc)->producing) {
+      for (i = 0; S_PRODUCT(OLC_SHOP(dsc), i) != NOTHING; ) {
+        if (S_PRODUCT(OLC_SHOP(dsc), i) == drnum) {
+          for (k = i; S_PRODUCT(OLC_SHOP(dsc), k) != NOTHING; k++)
+            S_PRODUCT(OLC_SHOP(dsc), k) = S_PRODUCT(OLC_SHOP(dsc), k + 1);
+        } else {
+          if (S_PRODUCT(OLC_SHOP(dsc), i) > drnum)
+            S_PRODUCT(OLC_SHOP(dsc), i)--;
+          i++;
+        }
+      }
+    } else if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
+      int dead = 0, on_it = FALSE;
+      int editing = (OLC_MODE(dsc) == ZEDIT_COMMAND_TYPE ||
+                     OLC_MODE(dsc) == ZEDIT_IF_FLAG ||
+                     OLC_MODE(dsc) == ZEDIT_ARG1 ||
+                     OLC_MODE(dsc) == ZEDIT_ARG2 ||
+                     OLC_MODE(dsc) == ZEDIT_ARG3 ||
+                     OLC_MODE(dsc) == ZEDIT_SARG1 ||
+                     OLC_MODE(dsc) == ZEDIT_SARG2);
+
+      for (cmd_no = 0; OLC_ZONE(dsc)->cmd[cmd_no].command != 'S'; cmd_no++) {
+        struct reset_com *cmd = &OLC_ZONE(dsc)->cmd[cmd_no];
+        int on_cmd = (editing && cmd_no == OLC_VAL(dsc));
+        int arg1_ok = (!on_cmd || OLC_MODE(dsc) == ZEDIT_ARG2 ||
+                       OLC_MODE(dsc) == ZEDIT_ARG3);
+
+        switch (cmd->command) {
+        case 'P':
+          if ((arg1_ok && cmd->arg1 == (int)drnum) ||
+              (!on_cmd && cmd->arg3 == (int)drnum)) {
+            cmd->command = '*';
+            dead++;
+            if (on_cmd)
+              on_it = TRUE;
+          } else {
+            if (arg1_ok && cmd->arg1 >= 0 && cmd->arg1 != (int)NOTHING &&
+                cmd->arg1 > (int)drnum)
+              cmd->arg1--;
+            if (!on_cmd && cmd->arg3 >= 0 && cmd->arg3 != (int)NOTHING &&
+                cmd->arg3 > (int)drnum)
+              cmd->arg3--;
+          }
+          break;
+        case 'O':
+        case 'G':
+        case 'E':
+          if (arg1_ok && cmd->arg1 >= 0 && cmd->arg1 != (int)NOTHING) {
+            if (cmd->arg1 == (int)drnum) {
+              cmd->command = '*';
+              dead++;
+              if (on_cmd)
+                on_it = TRUE;
+            } else if (cmd->arg1 > (int)drnum)
+              cmd->arg1--;
+          }
+          break;
+        case 'R':
+          if (!on_cmd && cmd->arg2 >= 0 && cmd->arg2 != (int)NOTHING) {
+            if (cmd->arg2 == (int)drnum) {
+              cmd->command = '*';
+              dead++;
+            } else if (cmd->arg2 > (int)drnum)
+              cmd->arg2--;
+          }
+          break;
+        default:
+          break;
+        }
+      }
+
+      if (dead)
+        write_to_output(dsc, "\r\nObject %d has been deleted; %d reset "
+                             "command%s in the zone you are editing no longer "
+                             "%s anything.\r\n", dvnum, dead,
+                        dead == 1 ? "" : "s", dead == 1 ? "does" : "do");
+      if (on_it) {
+        OLC_MODE(dsc) = ZEDIT_MAIN_MENU;
+        write_to_output(dsc, "That was the command you were editing, so you "
+                             "are back at the zone menu -- press return for "
+                             "it.\r\n");
+      }
+    }
+  }
+}
+
 /* main loop (of sorts).. basically interpreter throws all input to here. */
 void oedit_parse(struct descriptor_data *d, char *arg)
 {
@@ -1229,6 +1327,7 @@ void oedit_parse(struct descriptor_data *d, char *arg)
       obj_rnum drnum = real_object(OLC_NUM(d));
 
       if (drnum != NOTHING && delete_object(drnum) != NOTHING) {
+        oedit_renumber_open_editors(d, drnum, OLC_NUM(d));
         write_to_output(d, "Object deleted.\r\n");
         /* save_all() writes the object file and every zone file the
          * delete just flagged -- and whatever else is on the save list,

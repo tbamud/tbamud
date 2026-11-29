@@ -16,6 +16,7 @@
 #include "genobj.h"
 #include "genwld.h"
 #include "genzon.h"
+#include "genshp.h"
 #include "oasis.h"
 #include "dg_scripts.h"
 #include "dg_olc.h"
@@ -148,7 +149,15 @@ int save_triggers(zone_rnum zone_num) { (void)zone_num; return TRUE; }
 int save_shops(zone_rnum zone_num) { (void)zone_num; return TRUE; }
 int save_quests(zone_rnum zone_num) { (void)zone_num; return TRUE; }
 int save_config(zone_rnum nowhere) { (void)nowhere; return TRUE; }
-void free_shop(struct shop_data *shop) { free(shop); }
+void free_shop(struct shop_data *shop)
+{
+  if (!shop)
+    return;
+  free(shop->producing);
+  free(shop->in_room);
+  free(shop->type);
+  free(shop);
+}
 void free_quest(struct aq_data *quest) { free(quest); }
 void free_action(struct social_messg *mess) { free(mess); }
 void free_help(struct help_index_element *h) { free(h); }
@@ -675,6 +684,258 @@ static void test_failed_delete_keeps_session_open_and_no_syserr(void)
   TEST_ASSERT_NULL_MESSAGE(strstr(logbuf, "SYSERR"), logbuf);
 }
 
+static void open_sedit(struct descriptor_data *d, shop_vnum vnum,
+                       mob_rnum keeper, const obj_rnum *products, int nprod)
+{
+  int i;
+  CREATE(d->olc, struct oasis_olc_data, 1);
+  OLC_ZNUM(d) = real_zone_by_thing(vnum);
+  OLC_NUM(d) = vnum;
+  CREATE(OLC_SHOP(d), struct shop_data, 1);
+  S_KEEPER(OLC_SHOP(d)) = keeper;
+  CREATE(OLC_SHOP(d)->producing, obj_vnum, nprod + 1);
+  for (i = 0; i < nprod; i++)
+    S_PRODUCT(OLC_SHOP(d), i) = products[i];
+  S_PRODUCT(OLC_SHOP(d), nprod) = NOTHING;
+  OLC_MODE(d) = SEDIT_MAIN_MENU;
+  STATE(d) = CON_SEDIT;
+}
+
+static void open_zedit(struct descriptor_data *d, room_vnum vnum,
+                       const struct reset_com *cmds, int ncmds)
+{
+  int i;
+  CREATE(d->olc, struct oasis_olc_data, 1);
+  OLC_ZNUM(d) = real_zone_by_thing(vnum);
+  OLC_NUM(d) = vnum;
+  CREATE(OLC_ZONE(d), struct zone_data, 1);
+  CREATE(OLC_ZONE(d)->cmd, struct reset_com, ncmds + 1);
+  for (i = 0; i < ncmds; i++)
+    OLC_ZONE(d)->cmd[i] = cmds[i];
+  OLC_ZONE(d)->cmd[ncmds].command = 'S';
+  OLC_MODE(d) = ZEDIT_MAIN_MENU;
+  STATE(d) = CON_ZEDIT;
+}
+
+/* 7. Deleting a room updates other open redit exits and zedit commands */
+static void test_redit_delete_updates_other_open_redit_and_zedit(void)
+{
+  struct descriptor_data *del = make_builder("Deleter");
+  struct descriptor_data *dr = make_builder("OtherRedit");
+  struct descriptor_data *dz1 = make_builder("OtherZedit");
+  struct descriptor_data *dz2 = make_builder("MidEditZedit");
+  room_rnum r3000 = real_room(3000);
+  room_rnum r3002 = real_room(3002);
+  struct reset_com cmds1[6];
+  struct reset_com cmds2[1];
+
+  /* Other redit: NORTH -> deleted (3000), EAST -> top_of_world (3002), SOUTH -> NOWHERE. */
+  open_redit(dr, 3050);
+  CREATE(OLC_ROOM(dr)->dir_option[NORTH], struct room_direction_data, 1);
+  OLC_ROOM(dr)->dir_option[NORTH]->to_room = r3000;
+  CREATE(OLC_ROOM(dr)->dir_option[EAST], struct room_direction_data, 1);
+  OLC_ROOM(dr)->dir_option[EAST]->to_room = r3002;
+  CREATE(OLC_ROOM(dr)->dir_option[SOUTH], struct room_direction_data, 1);
+  OLC_ROOM(dr)->dir_option[SOUTH]->to_room = NOWHERE;
+
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'M'; cmds1[0].arg3 = r3000;
+  cmds1[1].command = 'O'; cmds1[1].arg3 = r3002;
+  cmds1[2].command = 'D'; cmds1[2].arg1 = r3002; cmds1[2].arg2 = SOUTH;
+  cmds1[3].command = 'R'; cmds1[3].arg1 = r3000;
+  cmds1[4].command = 'T'; cmds1[4].arg3 = r3002;
+  cmds1[5].command = 'V'; cmds1[5].arg3 = r3000;
+  open_zedit(dz1, 3001, cmds1, 6);
+
+  memset(cmds2, 0, sizeof(cmds2));
+  cmds2[0].command = 'D'; cmds2[0].arg1 = r3000;
+  open_zedit(dz2, 3000, cmds2, 1);
+  OLC_MODE(dz2) = ZEDIT_ARG2;
+  OLC_VAL(dz2) = 0;
+
+  /* Delete room 3000 (rnum 1); room 3002 shifts from 3 to 2. */
+  open_redit(del, 3000);
+  feed_redit(del, "x");
+  feed_redit(del, "y");
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, real_room(3000));
+  TEST_ASSERT_EQUAL_UINT16(2, real_room(3002));
+
+  /* Other redit's exits are updated and redrawing the menu is ASan-clean. */
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, OLC_ROOM(dr)->dir_option[NORTH]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(real_room(3002), OLC_ROOM(dr)->dir_option[EAST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, OLC_ROOM(dr)->dir_option[SOUTH]->to_room);
+  clear_output();
+  feed_redit(dr, "z");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "3002"));
+
+  /* Open zedit commands referencing deleted room are disabled, higher ones shift. */
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(dz1)->cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[1].arg3);
+  TEST_ASSERT_EQUAL_CHAR('D', OLC_ZONE(dz1)->cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT(SOUTH, OLC_ZONE(dz1)->cmd[2].arg2);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('T', OLC_ZONE(dz1)->cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[4].arg3);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[5].command);
+
+  /* Mid-edit zedit session on the cancelled command returns to main menu. */
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz2)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT(ZEDIT_MAIN_MENU, OLC_MODE(dz2));
+}
+
+/* 8. Deleting an object updates open sedit produce lists and zedit commands */
+static void test_oedit_delete_updates_other_open_sedit_and_zedit(void)
+{
+  struct descriptor_data *del = make_builder("Deleter");
+  struct descriptor_data *ds = make_builder("OtherSedit");
+  struct descriptor_data *dz1 = make_builder("OtherZedit");
+  struct descriptor_data *dz2 = make_builder("MidEditCancelled");
+  struct descriptor_data *dz3 = make_builder("MidEditUnpopulatedArg3");
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+  obj_rnum o2 = real_object(3002);
+  obj_rnum products[3] = { o0, o1, o2 };
+  struct reset_com cmds1[7];
+  struct reset_com cmds2[1];
+  struct reset_com cmds3[1];
+
+  open_sedit(ds, 3000, NOBODY, products, 3);
+
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'O'; cmds1[0].arg1 = o1;
+  cmds1[1].command = 'G'; cmds1[1].arg1 = o2;
+  cmds1[2].command = 'E'; cmds1[2].arg1 = o0;
+  cmds1[3].command = 'P'; cmds1[3].arg1 = o0; cmds1[3].arg3 = o1;
+  cmds1[4].command = 'P'; cmds1[4].arg1 = o2; cmds1[4].arg3 = o0;
+  cmds1[5].command = 'R'; cmds1[5].arg2 = o1;
+  cmds1[6].command = 'R'; cmds1[6].arg2 = o2;
+  open_zedit(dz1, 3000, cmds1, 7);
+
+  /* Mid-edit 'P' with arg1 == deleted object -> cancelled & back to main menu. */
+  memset(cmds2, 0, sizeof(cmds2));
+  cmds2[0].command = 'P'; cmds2[0].arg1 = o1; cmds2[0].arg3 = 9999;
+  open_zedit(dz2, 3000, cmds2, 1);
+  OLC_MODE(dz2) = ZEDIT_ARG3;
+  OLC_VAL(dz2) = 0;
+
+  /* Mid-edit 'P' at ZEDIT_ARG3: arg1 shifts, unpopulated arg3 is not inspected. */
+  memset(cmds3, 0, sizeof(cmds3));
+  cmds3[0].command = 'P'; cmds3[0].arg1 = o2; cmds3[0].arg3 = o1;
+  open_zedit(dz3, 3000, cmds3, 1);
+  OLC_MODE(dz3) = ZEDIT_ARG3;
+  OLC_VAL(dz3) = 0;
+
+  /* Delete object 3001 (rnum 1); 3002 shifts from 2 to 1. */
+  open_oedit(del, 3001);
+  feed_oedit(del, "x");
+  feed_oedit(del, "y");
+  TEST_ASSERT_EQUAL_UINT16(NOTHING, real_object(3001));
+  TEST_ASSERT_EQUAL_UINT16(1, real_object(3002));
+
+  /* Open sedit produce list dropped 3001 and shifted 3002 down. */
+  TEST_ASSERT_EQUAL_UINT16(real_object(3000), S_PRODUCT(OLC_SHOP(ds), 0));
+  TEST_ASSERT_EQUAL_UINT16(real_object(3002), S_PRODUCT(OLC_SHOP(ds), 1));
+  TEST_ASSERT_EQUAL_UINT16(NOTHING, S_PRODUCT(OLC_SHOP(ds), 2));
+
+  /* Open zedit commands updated cleanly. */
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('G', OLC_ZONE(dz1)->cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), OLC_ZONE(dz1)->cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('E', OLC_ZONE(dz1)->cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), OLC_ZONE(dz1)->cmd[2].arg1);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('P', OLC_ZONE(dz1)->cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), OLC_ZONE(dz1)->cmd[4].arg1);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), OLC_ZONE(dz1)->cmd[4].arg3);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[5].command);
+  TEST_ASSERT_EQUAL_CHAR('R', OLC_ZONE(dz1)->cmd[6].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), OLC_ZONE(dz1)->cmd[6].arg2);
+
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz2)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT(ZEDIT_MAIN_MENU, OLC_MODE(dz2));
+
+  TEST_ASSERT_EQUAL_CHAR('P', OLC_ZONE(dz3)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), OLC_ZONE(dz3)->cmd[0].arg1);
+  TEST_ASSERT_EQUAL_INT(ZEDIT_ARG3, OLC_MODE(dz3));
+}
+
+/* 9. Deleting a mobile updates open medit rnums, sedit keepers, and zedit 'M' */
+static void test_medit_delete_updates_other_open_medit_sedit_and_zedit(void)
+{
+  struct descriptor_data *del = make_builder("Deleter");
+  struct descriptor_data *dm1 = make_builder("TopMobEditor");
+  struct descriptor_data *dm2 = make_builder("CopiedMobEditor");
+  struct descriptor_data *ds1 = make_builder("DeletedKeeperShop");
+  struct descriptor_data *ds2 = make_builder("ShiftedKeeperShop");
+  struct descriptor_data *ds3 = make_builder("NoKeeperShop");
+  struct descriptor_data *dz1 = make_builder("OtherZedit");
+  struct descriptor_data *dz2 = make_builder("MidEditZedit");
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+  mob_rnum m2 = real_mobile(3002);
+  struct reset_com cmds1[3];
+  struct reset_com cmds2[1];
+
+  /* dm1 edits the highest-index mobile (3002, rnum == top_of_mobt). */
+  open_medit(dm1, 3002);
+  /* dm2 opened an unsaved mobile and copied the mobile about to be deleted (3001). */
+  open_medit(dm2, 3099);
+  feed_medit(dm2, "w");
+  feed_medit(dm2, "3001");
+  TEST_ASSERT_EQUAL_UINT16(m1, GET_MOB_RNUM(OLC_MOB(dm2)));
+
+  open_sedit(ds1, 3000, m1, NULL, 0);
+  open_sedit(ds2, 3001, m2, NULL, 0);
+  open_sedit(ds3, 3002, NOBODY, NULL, 0);
+
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'M'; cmds1[0].arg1 = m0;
+  cmds1[1].command = 'M'; cmds1[1].arg1 = m1;
+  cmds1[2].command = 'M'; cmds1[2].arg1 = m2;
+  open_zedit(dz1, 3000, cmds1, 3);
+
+  memset(cmds2, 0, sizeof(cmds2));
+  cmds2[0].command = 'M'; cmds2[0].arg1 = m1;
+  open_zedit(dz2, 3000, cmds2, 1);
+  OLC_MODE(dz2) = ZEDIT_ARG2;
+  OLC_VAL(dz2) = 0;
+
+  /* Delete mobile 3001 (rnum 1); 3002 shifts from 2 to 1. */
+  open_medit(del, 3001);
+  feed_medit(del, "x");
+  feed_medit(del, "y");
+  TEST_ASSERT_EQUAL_UINT16(NOBODY, real_mobile(3001));
+  TEST_ASSERT_EQUAL_UINT16(1, real_mobile(3002));
+
+  /* Other open medit sessions have updated rnums and quit cleanly under ASan. */
+  TEST_ASSERT_EQUAL_UINT16(real_mobile(3002), GET_MOB_RNUM(OLC_MOB(dm1)));
+  TEST_ASSERT_EQUAL_UINT16(NOBODY, GET_MOB_RNUM(OLC_MOB(dm2)));
+  OLC_VAL(dm1) = 1;
+  feed_medit(dm1, "q");
+  feed_medit(dm1, "n");
+  TEST_ASSERT_NULL(dm1->olc);
+  feed_medit(dm2, "q");
+  feed_medit(dm2, "n");
+  TEST_ASSERT_NULL(dm2->olc);
+
+  /* Open sedit keepers updated; NOBODY stays NOBODY. */
+  TEST_ASSERT_EQUAL_UINT16(NOBODY, S_KEEPER(OLC_SHOP(ds1)));
+  TEST_ASSERT_EQUAL_UINT16(real_mobile(3002), S_KEEPER(OLC_SHOP(ds2)));
+  TEST_ASSERT_EQUAL_UINT16(NOBODY, S_KEEPER(OLC_SHOP(ds3)));
+
+  /* Open zedit 'M' commands updated and mid-edit session pulled to main menu. */
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz1)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), OLC_ZONE(dz1)->cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz1)->cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3002), OLC_ZONE(dz1)->cmd[2].arg1);
+
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz2)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT(ZEDIT_MAIN_MENU, OLC_MODE(dz2));
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -684,5 +945,8 @@ int main(void)
   RUN_TEST(test_medit_delete_after_copy_targets_edited_mobile);
   RUN_TEST(test_unsaved_records_refuse_delete_upfront);
   RUN_TEST(test_failed_delete_keeps_session_open_and_no_syserr);
+  RUN_TEST(test_redit_delete_updates_other_open_redit_and_zedit);
+  RUN_TEST(test_oedit_delete_updates_other_open_sedit_and_zedit);
+  RUN_TEST(test_medit_delete_updates_other_open_medit_sedit_and_zedit);
   return UNITY_END();
 }

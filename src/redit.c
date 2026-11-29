@@ -602,6 +602,95 @@ static void redit_disp_menu(struct descriptor_data *d)
   OLC_MODE(d) = REDIT_MAIN_MENU;
 }
 
+/* Update other open editors after delete_room(drnum) removes room dvnum and
+ * shifts higher room rnums down by one.  Open zedit command lists are disabled
+ * in place with '*' rather than reallocated, matching delete_trigger() in
+ * dg_olc.c, so an active OLC_VAL(dsc) cursor cannot go past the end. */
+static void redit_renumber_open_editors(struct descriptor_data *d,
+                                        room_rnum drnum, room_vnum dvnum)
+{
+  struct descriptor_data *dsc;
+  int j, cmd_no;
+
+  for (dsc = descriptor_list; dsc; dsc = dsc->next) {
+    if (dsc == d || !dsc->olc)
+      continue;
+
+    if (STATE(dsc) == CON_REDIT && OLC_ROOM(dsc)) {
+      for (j = 0; j < DIR_COUNT; j++) {
+        struct room_direction_data *exit = OLC_ROOM(dsc)->dir_option[j];
+        if (!exit || exit->to_room == NOWHERE)
+          continue;
+        if (exit->to_room == drnum)
+          exit->to_room = NOWHERE;
+        else if (exit->to_room > drnum)
+          exit->to_room--;
+      }
+    } else if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
+      int dead = 0, on_it = FALSE;
+      int editing = (OLC_MODE(dsc) == ZEDIT_COMMAND_TYPE ||
+                     OLC_MODE(dsc) == ZEDIT_IF_FLAG ||
+                     OLC_MODE(dsc) == ZEDIT_ARG1 ||
+                     OLC_MODE(dsc) == ZEDIT_ARG2 ||
+                     OLC_MODE(dsc) == ZEDIT_ARG3 ||
+                     OLC_MODE(dsc) == ZEDIT_SARG1 ||
+                     OLC_MODE(dsc) == ZEDIT_SARG2);
+
+      for (cmd_no = 0; OLC_ZONE(dsc)->cmd[cmd_no].command != 'S'; cmd_no++) {
+        struct reset_com *cmd = &OLC_ZONE(dsc)->cmd[cmd_no];
+        int on_cmd = (editing && cmd_no == OLC_VAL(dsc));
+
+        switch (cmd->command) {
+        case 'M':
+        case 'O':
+        case 'T':
+        case 'V':
+          if ((!on_cmd || OLC_MODE(dsc) == ZEDIT_SARG1 ||
+               OLC_MODE(dsc) == ZEDIT_SARG2) &&
+              cmd->arg3 >= 0 && cmd->arg3 != (int)NOWHERE) {
+            if (cmd->arg3 == (int)drnum) {
+              cmd->command = '*';
+              dead++;
+              if (on_cmd)
+                on_it = TRUE;
+            } else if (cmd->arg3 > (int)drnum)
+              cmd->arg3--;
+          }
+          break;
+        case 'D':
+        case 'R':
+          if ((!on_cmd || OLC_MODE(dsc) == ZEDIT_ARG2 ||
+               OLC_MODE(dsc) == ZEDIT_ARG3) &&
+              cmd->arg1 >= 0 && cmd->arg1 != (int)NOWHERE) {
+            if (cmd->arg1 == (int)drnum) {
+              cmd->command = '*';
+              dead++;
+              if (on_cmd)
+                on_it = TRUE;
+            } else if (cmd->arg1 > (int)drnum)
+              cmd->arg1--;
+          }
+          break;
+        default:
+          break;
+        }
+      }
+
+      if (dead)
+        write_to_output(dsc, "\r\nRoom %d has been deleted; %d reset "
+                             "command%s in the zone you are editing no longer "
+                             "%s anything.\r\n", dvnum, dead,
+                        dead == 1 ? "" : "s", dead == 1 ? "does" : "do");
+      if (on_it) {
+        OLC_MODE(dsc) = ZEDIT_MAIN_MENU;
+        write_to_output(dsc, "That was the command you were editing, so you "
+                             "are back at the zone menu -- press return for "
+                             "it.\r\n");
+      }
+    }
+  }
+}
+
 /* The main loop*/
 void redit_parse(struct descriptor_data *d, char *arg)
 {
@@ -993,6 +1082,7 @@ void redit_parse(struct descriptor_data *d, char *arg)
       room_rnum drnum = real_room(OLC_NUM(d));
 
       if (drnum != NOWHERE && delete_room(drnum)) {
+        redit_renumber_open_editors(d, drnum, OLC_NUM(d));
         write_to_output(d, "Room deleted.\r\n");
         /* Same toggle the save path honours.  save_all() writes the room
          * file and every zone file delete_room() just flagged -- and
