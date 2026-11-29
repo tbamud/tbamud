@@ -65,6 +65,59 @@ int save_config(IDXTYPE nowhere) { (void)nowhere; return FALSE; }
 int save_quests(zone_rnum zone_num) { (void)zone_num; return FALSE; }
 int save_triggers(zone_rnum zrnum) { (void)zrnum; return FALSE; }
 
+#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
+/* MinGW's PE/COFF linker validates references in discarded sections before
+ * --gc-sections drops them; provide stubs for unreached objsave.c/genolc.c
+ * symbols so test_objsave links cleanly on native Windows. */
+#include "archive.h"
+#include "constants.h"
+#include "dg_scripts.h"
+#include "genmob.h"
+#include "quest.h"
+#include "shop.h"
+#include "genshp.h"
+
+struct command_info *complete_cmd_info = NULL;
+int top_of_p_table = -1;
+const char *dirs[] = { NULL };
+struct index_data **trig_index = NULL;
+struct char_data *mob_proto = NULL;
+struct shop_data *shop_index = NULL;
+struct aq_data *aquest_table = NULL;
+struct zone_data *zone_table = NULL;
+zone_rnum top_of_zone_table = 0;
+
+bitvector_t asciiflag_conv(char *flag) { (void)flag; return 0; }
+obj_rnum real_object(obj_vnum vnum) { (void)vnum; return NOTHING; }
+void tag_argument(char *argument, char *tag) { (void)argument; (void)tag; }
+char *fread_string(FILE *fl, const char *error) { (void)fl; (void)error; return NULL; }
+int invalid_align(struct char_data *ch, struct obj_data *obj) { (void)ch; (void)obj; return 0; }
+int find_command(const char *command) { (void)command; return -1; }
+void smash_tilde(char *str) { (void)str; }
+int write_mobile_espec(mob_vnum mvnum, struct char_data *mob, FILE *fd)
+{ (void)mvnum; (void)mob; (void)fd; return FALSE; }
+zone_rnum real_zone(zone_vnum vnum) { (void)vnum; return NOWHERE; }
+qst_rnum real_quest(qst_vnum vnum) { (void)vnum; return NOTHING; }
+void skip_spaces(char **string) { (void)string; }
+int archive_mkdir(const char *path) { (void)path; return 0; }
+int is_number(const char *str) { (void)str; return 0; }
+shop_rnum real_shop(shop_vnum vnum) { (void)vnum; return NOWHERE; }
+mob_rnum real_mobile(mob_vnum vnum) { (void)vnum; return NOBODY; }
+void check_mobile_strings(struct char_data *mob) { (void)mob; }
+trig_rnum real_trigger(trig_vnum vnum) { (void)vnum; return NOTHING; }
+void buf_init(struct byte_buf *b) { (void)b; }
+void buf_free(struct byte_buf *b) { (void)b; }
+void archive_tar(struct byte_buf *out, const struct archive_member *members,
+                 int count, time_t mtime)
+{ (void)out; (void)members; (void)count; (void)mtime; }
+void archive_gzip(struct byte_buf *out, const unsigned char *data, size_t len,
+                  time_t mtime)
+{ (void)out; (void)data; (void)len; (void)mtime; }
+void archive_zip(struct byte_buf *out, const struct archive_member *members,
+                 int count, time_t when)
+{ (void)out; (void)members; (void)count; (void)when; }
+#endif
+
 static struct index_data test_obj_index[4];
 static char alice_name[] = "Alice";
 
@@ -280,9 +333,6 @@ void setUp(void)
 
 void tearDown(void)
 {
-#if !defined(CIRCLE_WINDOWS) && !defined(_WIN32)
-  chmod(ALICE_SAVE_DIR, 0700);
-#endif
   remove(ALICE_SAVE_FILE);
   remove(ALICE_SAVE_TMP);
 }
@@ -377,21 +427,26 @@ static void test_crashsave_real_install_failure_preserves_old_save_and_retries(v
     TEST_ASSERT_EQUAL_STRING(before, after);
   }
 #else
-  if (geteuid() != 0) {
-    /* Pre-create a writable scratch file inside a read-only save directory so
-     * writing succeeds while real rename() fails with EACCES. */
-    FILE *fp = fopen(ALICE_SAVE_TMP, "wb");
+  {
+    /* Keep the save directory writable and unlink the open scratch path before
+     * objsave_commit_file(): finishing the stream succeeds, rename() fails
+     * with ENOENT, and the old delete-and-retry fallback would still delete
+     * ALICE_SAVE_FILE while genolc_install_file() leaves it intact.  This also
+     * runs identically as root. */
+    char tmp[MAX_INPUT_LENGTH + 8];
+    FILE *fp = objsave_open_tmp(ALICE_SAVE_FILE, tmp, sizeof(tmp));
+
     TEST_ASSERT_NOT_NULL(fp);
-    TEST_ASSERT_EQUAL_INT(0, fclose(fp));
-    TEST_ASSERT_EQUAL_INT(0, chmod(ALICE_SAVE_DIR, 0500));
+    TEST_ASSERT_TRUE(objsave_write_rentcode(fp, RENT_CRASH, 0, &alice));
+    TEST_ASSERT_TRUE(Crash_save(alice.carrying, fp, 0));
+    Crash_restore_weight(alice.carrying);
+    TEST_ASSERT_EQUAL_INT(0, unlink(tmp));
 
-    TEST_ASSERT_FALSE(Crash_crashsave(&alice));
-
-    TEST_ASSERT_EQUAL_INT(0, chmod(ALICE_SAVE_DIR, 0700));
+    TEST_ASSERT_FALSE(objsave_commit_file(fp, tmp, ALICE_SAVE_FILE));
     TEST_ASSERT_TRUE(PLR_FLAGGED(&alice, PLR_CRASH));
+    TEST_ASSERT_FALSE(file_exists(ALICE_SAVE_TMP));
     read_entire_file(ALICE_SAVE_FILE, after, sizeof(after));
     TEST_ASSERT_EQUAL_STRING(before, after);
-    remove(ALICE_SAVE_TMP);
   }
 #endif
 
