@@ -34,7 +34,7 @@ STUBS_SRC  = test_stubs.c
 UTILS_SRC  = $(SRCDIR)/utils.c $(SRCDIR)/random.c
 
 # All test binaries
-TESTS = test_utils test_random test_interpreter test_class test_lists test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display
+TESTS = test_utils test_random test_interpreter test_class test_lists test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display test_boards
 .PHONY: all test clean
 
 all: $(TESTS)
@@ -237,3 +237,8 @@ test_genolc_savers: $(UNITY_SRC) test_genolc_savers.c \
                     $(SRCDIR)/genmob.c $(SRCDIR)/genobj.c $(SRCDIR)/genwld.c \
                     $(SRCDIR)/genolc.c $(SRCDIR)/genzon.c
 	$(COMPILE) -ffunction-sections -fdata-sections -o $@ $^ $(SAVER_LDFLAGS) $(LIBS)
+
+# test_boards.c includes boards.c to reach board state and wrap write/install calls.
+test_boards: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+             $(SRCDIR)/genolc.c $(SRCDIR)/boards.c test_boards.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/boards.c,$^) $(LIBS)

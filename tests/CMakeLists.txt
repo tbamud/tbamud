@@ -401,6 +401,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
             set_property(TARGET test_mail APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
         endif()
 
+        # test_boards.c includes boards.c to reach board state and wrap write/install
+        # calls, with section GC to discard unrelated genolc code.
+        add_mud_test(test_boards
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_boards.c
+        )
+        target_compile_options(test_boards PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_boards APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_boards APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
         # test_objsave.c includes objsave.c to reach Crash_cryosave() and wrap
         # genolc_install_file(), with section GC to discard unrelated genolc code.
         add_mud_test(test_objsave
