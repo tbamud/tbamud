@@ -66,6 +66,7 @@ void build_player_index(void)
   rewind(plr_index);
 
   if (rec_count == 0) {
+    fclose(plr_index);
     player_table = NULL;
     top_of_p_table = -1;
     return;
@@ -163,12 +164,14 @@ static void remove_player_from_index(int pos)
   }
 }
 
-/* Save the ASCII player index without truncating the previous copy. */
+/* Save the ASCII player index to a sibling .tmp file and replace the live
+ * copy only after writes, flush, and close succeed. Ownership and permissions
+ * follow the process umask, like the rest of the game's savers. */
 void save_player_index(void)
 {
   static const char index_name[] = LIB_PLRFILES INDEX_FILE;
   static const char tempname[] = LIB_PLRFILES INDEX_FILE ".tmp";
-  int i, result = TRUE;
+  int i, result = TRUE, saved_errno = 0;
   char bits[64];
   FILE *index_file;
 
@@ -177,19 +180,36 @@ void save_player_index(void)
     return;
   }
 
+  errno = 0;
   for (i = 0; result && i <= top_of_p_table; i++)
     if (*player_table[i].name) {
       sprintascii(bits, player_table[i].flags);
       result = fprintf(index_file, "%ld %s %d %s %ld\n", player_table[i].id,
         player_table[i].name, player_table[i].level, *bits ? bits : "0",
         (long)player_table[i].last) >= 0;
+      if (!result)
+        saved_errno = errno;
     }
-  if (result && fputs("~\n", index_file) == EOF)
+  if (result && fputs("~\n", index_file) == EOF) {
+    saved_errno = errno;
     result = FALSE;
-  if (fclose(index_file) == EOF)
+  }
+  if (result && fflush(index_file) == EOF) {
+    saved_errno = errno;
     result = FALSE;
+  } else if (result && ferror(index_file)) {
+    result = FALSE;
+  }
+  if (fclose(index_file) == EOF) {
+    if (result)
+      saved_errno = errno;
+    result = FALSE;
+  }
   if (!result) {
-    log("SYSERR: Unable to write player index %s.", tempname);
+    if (saved_errno)
+      log("SYSERR: Unable to write player index %s: %s", tempname, strerror(saved_errno));
+    else
+      log("SYSERR: Unable to write player index %s.", tempname);
     remove(tempname);
     return;
   }

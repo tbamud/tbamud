@@ -65,9 +65,10 @@ test_objsave: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
               $(SRCDIR)/genolc.c $(SRCDIR)/objsave.c test_objsave.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/objsave.c,$^) $(LIBS)
 
+# test_players.c includes players.c to wrap write/flush/close/install calls.
 test_players: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
               $(SRCDIR)/genolc.c $(SRCDIR)/players.c test_players.c
-	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/players.c,$^) $(LIBS)
 
 # test_flight.c includes act.movement.c to reach its private flight and scuba checks.
 test_flight: $(UNITY_SRC) $(STUBS_SRC) $(SRCDIR)/act.item.c $(SRCDIR)/interpreter.c \
