@@ -180,6 +180,20 @@ add_mud_test(test_improved_edit
 # without the unrelated OLC editor functions. MSVC resolves those discarded
 # functions' dependencies before elimination, so it cannot link this target.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    # Section GC drops the rest of act.other.c beyond do_display().
+    add_mud_test(test_display
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/act.other.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_display.c
+    )
+    target_compile_options(test_display PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_display APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_display APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+
     add_executable(test_editor_lifecycle
         ${UNITY_SRC}
         ${STUBS_SRC}
