@@ -220,17 +220,17 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     endif()
 
     # Section GC drops the rest of act.informative.c beyond do_areas().
-    add_mud_test(test_areas_buffer
+    add_mud_test(test_areas
         ${MUD_SRCDIR}/utils.c
         ${MUD_SRCDIR}/random.c
         ${MUD_SRCDIR}/act.informative.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/test_areas_buffer.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_areas.c
     )
-    target_compile_options(test_areas_buffer PRIVATE -ffunction-sections -fdata-sections)
+    target_compile_options(test_areas PRIVATE -ffunction-sections -fdata-sections)
     if(APPLE)
-        set_property(TARGET test_areas_buffer APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        set_property(TARGET test_areas APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
     else()
-        set_property(TARGET test_areas_buffer APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        set_property(TARGET test_areas APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
 
     add_executable(test_editor_lifecycle
