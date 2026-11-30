@@ -211,8 +211,10 @@ void redit_setup_existing(struct descriptor_data *d, int real_num)
   room->name = str_udup(world[real_num].name);
   room->description = str_udup(world[real_num].description);
 
-  /* Exits - We allocate only if necessary. */
-  for (counter = 0; counter < DIR_COUNT; counter++) {
+  /* Exits - We allocate only if necessary. Copy all NUM_OF_DIRS slots so
+   * diagonal exits do not remain aliased to world[real_num] when diagonals
+   * are temporarily disabled via cedit. */
+  for (counter = 0; counter < NUM_OF_DIRS; counter++) {
     if (world[real_num].dir_option[counter]) {
       CREATE(room->dir_option[counter], struct room_direction_data, 1);
 
@@ -301,7 +303,7 @@ void redit_save_internally(struct descriptor_data *d)
    * "undefined", which is not a keyword anybody typed and not one the
    * builder wants written to the world file.  Testing NULL alone kept the
    * exit in the commonest way of creating a blank one. */
-  for (j = 0; j < DIR_COUNT; j++) {
+  for (j = 0; j < NUM_OF_DIRS; j++) {
     struct room_direction_data *exit = OLC_ROOM(d)->dir_option[j];
 
     if (exit && exit->to_room == NOWHERE && exit->exit_info == 0 &&

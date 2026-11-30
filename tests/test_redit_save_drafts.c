@@ -79,6 +79,11 @@ void free_proto_script(void *thing, int type)
   (void)type;
 }
 
+void dg_olc_script_copy(struct descriptor_data *d)
+{
+  OLC_SCRIPT(d) = NULL;
+}
+
 static struct room_data *make_draft_room(room_vnum vnum, zone_rnum znum)
 {
   struct room_data *room;
@@ -512,6 +517,92 @@ static void test_add_room_updates_diagonal_draft_exit_while_diagonals_disabled(v
   free(other_room);
 }
 
+static void test_two_open_drafts_do_not_alias_or_double_renumber_diagonal_exits(void)
+{
+  const room_vnum initial[] = { 100, 200, 300 };
+  struct descriptor_data saver, draft1, draft2;
+  struct oasis_olc_data saver_olc, draft1_olc, draft2_olc;
+  struct room_data *saver_room;
+  room_rnum saved_rnum;
+
+  init_world_rooms(initial, 3);
+  world[0].dir_option[NORTHEAST] = make_exit(1); /* room 200 */
+  world[0].dir_option[SOUTHWEST] = make_exit(NOWHERE);
+
+  memset(&saver, 0, sizeof(saver));
+  memset(&draft1, 0, sizeof(draft1));
+  memset(&draft2, 0, sizeof(draft2));
+  memset(&saver_olc, 0, sizeof(saver_olc));
+  memset(&draft1_olc, 0, sizeof(draft1_olc));
+  memset(&draft2_olc, 0, sizeof(draft2_olc));
+
+  /* Diagonals are disabled while both builders open/copy room 100. */
+  CONFIG_DIAGONAL_DIRS = FALSE;
+
+  draft1_olc.number = 100;
+  draft1_olc.zone_num = 0;
+  draft1.olc = &draft1_olc;
+  redit_setup_existing(&draft1, 0);
+  STATE(&draft1) = CON_REDIT;
+
+  /* Second builder starts a draft for room 250 and uses W) Copy from room 100. */
+  draft2_olc.number = 250;
+  draft2_olc.zone_num = 0;
+  draft2.olc = &draft2_olc;
+  redit_setup_existing(&draft2, 0);
+  STATE(&draft2) = CON_REDIT;
+
+  TEST_ASSERT_NOT_NULL(OLC_ROOM(&draft1)->dir_option[NORTHEAST]);
+  TEST_ASSERT_NOT_NULL(OLC_ROOM(&draft2)->dir_option[NORTHEAST]);
+  TEST_ASSERT_TRUE(OLC_ROOM(&draft1)->dir_option[NORTHEAST] != world[0].dir_option[NORTHEAST]);
+  TEST_ASSERT_TRUE(OLC_ROOM(&draft2)->dir_option[NORTHEAST] != world[0].dir_option[NORTHEAST]);
+  TEST_ASSERT_TRUE(OLC_ROOM(&draft1)->dir_option[NORTHEAST] != OLC_ROOM(&draft2)->dir_option[NORTHEAST]);
+
+  /* Third builder inserts room 150 at index 1 while diagonals are still disabled. */
+  saver_room = make_draft_room(NOWHERE, 0);
+  saver_olc.room = saver_room;
+  saver_olc.number = 150;
+  saver_olc.zone_num = 0;
+  saver.olc = &saver_olc;
+  STATE(&saver) = CON_REDIT;
+
+  saver.next = &draft1;
+  draft1.next = &draft2;
+  descriptor_list = &saver;
+
+  redit_save_internally(&saver);
+
+  /* Re-enabling diagonals must show room 200 (rnum 2), not room 300 (rnum 3),
+   * on the live room and both drafts. */
+  CONFIG_DIAGONAL_DIRS = TRUE;
+
+  TEST_ASSERT_EQUAL_UINT16(1, real_room(150));
+  TEST_ASSERT_EQUAL_UINT16(2, real_room(200));
+  TEST_ASSERT_EQUAL_UINT16(3, real_room(300));
+  TEST_ASSERT_EQUAL_UINT16(2, world[0].dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[0].dir_option[SOUTHWEST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(2, OLC_ROOM(&draft1)->dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, OLC_ROOM(&draft1)->dir_option[SOUTHWEST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(2, OLC_ROOM(&draft2)->dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, OLC_ROOM(&draft2)->dir_option[SOUTHWEST]->to_room);
+
+  /* Saving draft2 and freeing both drafts while diagonals are disabled must
+   * deep-copy and free all NUM_OF_DIRS slots without aliasing the live world. */
+  CONFIG_DIAGONAL_DIRS = FALSE;
+  redit_save_internally(&draft2);
+  saved_rnum = real_room(250);
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOWHERE, saved_rnum);
+  TEST_ASSERT_TRUE(world[saved_rnum].dir_option[NORTHEAST] != OLC_ROOM(&draft2)->dir_option[NORTHEAST]);
+
+  free_room(OLC_ROOM(&draft1));
+  free_room(OLC_ROOM(&draft2));
+  free_room(saver_room);
+
+  TEST_ASSERT_EQUAL_UINT16(2, world[0].dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(2, world[saved_rnum].dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[saved_rnum].dir_option[SOUTHWEST]->to_room);
+}
+
 static void test_new_command_zero_initializes_reset_com(void)
 {
   struct zone_data draft_zone;
@@ -542,6 +633,7 @@ int main(void)
   RUN_TEST(test_update_existing_room_does_not_shift_open_drafts);
   RUN_TEST(test_add_room_skips_incomplete_editor_descriptors_safely);
   RUN_TEST(test_add_room_updates_diagonal_draft_exit_while_diagonals_disabled);
+  RUN_TEST(test_two_open_drafts_do_not_alias_or_double_renumber_diagonal_exits);
   RUN_TEST(test_new_command_zero_initializes_reset_com);
   return UNITY_END();
 }
