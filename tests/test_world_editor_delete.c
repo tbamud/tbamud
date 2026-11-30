@@ -684,6 +684,84 @@ static void test_failed_delete_keeps_session_open_and_no_syserr(void)
   TEST_ASSERT_NULL_MESSAGE(strstr(logbuf, "SYSERR"), logbuf);
 }
 
+/* 7. medit: W) Copy onto an existing mobile keeps the edited mobile's rnum/vnum */
+static void test_medit_copy_onto_existing_preserves_target_rnum_and_vnum(void)
+{
+  struct descriptor_data *d = make_builder("Builder");
+
+  GET_LEVEL(&mob_proto[0]) = 25;
+  open_medit(d, 3001);
+
+  feed_medit(d, "w");
+  feed_medit(d, "3000");
+
+  /* Before saving, the working copy must already carry the edited mobile's rnum. */
+  TEST_ASSERT_EQUAL_UINT16(1, GET_MOB_RNUM(OLC_MOB(d)));
+  TEST_ASSERT_EQUAL_INT(25, GET_LEVEL(OLC_MOB(d)));
+
+  feed_medit(d, "q");
+  feed_medit(d, "y");
+
+  TEST_ASSERT_NULL(d->olc);
+  TEST_ASSERT_EQUAL_INT(CON_PLAYING, STATE(d));
+  TEST_ASSERT_EQUAL_UINT16(1, real_mobile(3001));
+  TEST_ASSERT_EQUAL_UINT16(1, GET_MOB_RNUM(&mob_proto[1]));
+  TEST_ASSERT_EQUAL_UINT16(3001, GET_MOB_VNUM(&mob_proto[1]));
+  TEST_ASSERT_EQUAL_INT(25, GET_LEVEL(&mob_proto[1]));
+  TEST_ASSERT_EQUAL_STRING("mobile 3000", GET_ALIAS(&mob_proto[1]));
+  TEST_ASSERT_EQUAL_UINT16(0, GET_MOB_RNUM(&mob_proto[0]));
+  TEST_ASSERT_EQUAL_UINT16(3000, GET_MOB_VNUM(&mob_proto[0]));
+}
+
+/* 8. medit: W) Copy onto an unsaved mobile keeps NOBODY even if source is deleted */
+static void test_medit_copy_onto_new_mobile_keeps_nobody_rnum(void)
+{
+  struct descriptor_data *d = make_builder("Builder");
+
+  open_medit(d, 3099);
+  feed_medit(d, "w");
+  feed_medit(d, "3002"); /* rnum == top_of_mobt */
+
+  TEST_ASSERT_EQUAL_UINT16(NOBODY, GET_MOB_RNUM(OLC_MOB(d)));
+
+  /* Deleting the copied source shrinks mob_proto; cancelling must still free cleanly. */
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOBODY, delete_mobile(real_mobile(3002)));
+  feed_medit(d, "q");
+  feed_medit(d, "n");
+
+  TEST_ASSERT_NULL(d->olc);
+  TEST_ASSERT_EQUAL_INT(CON_PLAYING, STATE(d));
+}
+
+/* 9. add_mobile: existing target updates rnum before check_mobile_strings() */
+static void test_add_mobile_existing_fixes_nobody_rnum_before_string_check(void)
+{
+  struct char_data draft;
+  char logbuf[4096];
+  int rnum;
+
+  clear_char(&draft);
+  GET_MOB_RNUM(&draft) = NOBODY;
+  draft.player_specials = &dummy_mob;
+  SET_BIT_AR(MOB_FLAGS(&draft), MOB_ISNPC);
+  GET_ALIAS(&draft) = strdup("");
+  GET_SDESC(&draft) = strdup("draft mob");
+  GET_LDESC(&draft) = strdup("A draft mob stands here.\r\n");
+  GET_DDESC(&draft) = strdup("A draft mobile.\r\n");
+
+  rnum = add_mobile(&draft, 3001);
+
+  TEST_ASSERT_EQUAL_INT(1, rnum);
+  TEST_ASSERT_EQUAL_UINT16(1, GET_MOB_RNUM(&draft));
+  TEST_ASSERT_EQUAL_UINT16(1, GET_MOB_RNUM(&mob_proto[1]));
+  TEST_ASSERT_EQUAL_UINT16(3001, GET_MOB_VNUM(&mob_proto[1]));
+
+  read_log(logbuf, sizeof(logbuf));
+  TEST_ASSERT_NOT_NULL_MESSAGE(strstr(logbuf, "Mob #3001 has an invalid alias list."), logbuf);
+
+  free_mobile_strings(&draft);
+}
+
 static void open_sedit(struct descriptor_data *d, shop_vnum vnum,
                        mob_rnum keeper, const obj_rnum *products, int nprod)
 {
@@ -717,7 +795,7 @@ static void open_zedit(struct descriptor_data *d, room_vnum vnum,
   STATE(d) = CON_ZEDIT;
 }
 
-/* 7. Deleting a room updates other open redit exits and zedit commands */
+/* 10. Deleting a room updates other open redit exits and zedit commands */
 static void test_redit_delete_updates_other_open_redit_and_zedit(void)
 {
   struct descriptor_data *del = make_builder("Deleter");
@@ -785,7 +863,7 @@ static void test_redit_delete_updates_other_open_redit_and_zedit(void)
   TEST_ASSERT_EQUAL_INT(ZEDIT_MAIN_MENU, OLC_MODE(dz2));
 }
 
-/* 8. Deleting an object updates open sedit produce lists and zedit commands */
+/* 11. Deleting an object updates open sedit produce lists and zedit commands */
 static void test_oedit_delete_updates_other_open_sedit_and_zedit(void)
 {
   struct descriptor_data *del = make_builder("Deleter");
@@ -861,7 +939,7 @@ static void test_oedit_delete_updates_other_open_sedit_and_zedit(void)
   TEST_ASSERT_EQUAL_INT(ZEDIT_ARG3, OLC_MODE(dz3));
 }
 
-/* 9. Deleting a mobile updates open medit rnums, sedit keepers, and zedit 'M' */
+/* 12. Deleting a mobile updates open medit rnums, sedit keepers, and zedit 'M' */
 static void test_medit_delete_updates_other_open_medit_sedit_and_zedit(void)
 {
   struct descriptor_data *del = make_builder("Deleter");
@@ -945,6 +1023,9 @@ int main(void)
   RUN_TEST(test_medit_delete_after_copy_targets_edited_mobile);
   RUN_TEST(test_unsaved_records_refuse_delete_upfront);
   RUN_TEST(test_failed_delete_keeps_session_open_and_no_syserr);
+  RUN_TEST(test_medit_copy_onto_existing_preserves_target_rnum_and_vnum);
+  RUN_TEST(test_medit_copy_onto_new_mobile_keeps_nobody_rnum);
+  RUN_TEST(test_add_mobile_existing_fixes_nobody_rnum_before_string_check);
   RUN_TEST(test_redit_delete_updates_other_open_redit_and_zedit);
   RUN_TEST(test_oedit_delete_updates_other_open_sedit_and_zedit);
   RUN_TEST(test_medit_delete_updates_other_open_medit_sedit_and_zedit);
