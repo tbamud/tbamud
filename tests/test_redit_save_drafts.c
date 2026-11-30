@@ -456,6 +456,62 @@ static void test_add_room_skips_incomplete_editor_descriptors_safely(void)
   free(saver_room);
 }
 
+static void test_add_room_updates_diagonal_draft_exit_while_diagonals_disabled(void)
+{
+  const room_vnum initial[] = { 100, 200, 300 };
+  struct descriptor_data saver, other;
+  struct oasis_olc_data saver_olc, other_olc;
+  struct room_data *saver_room, *other_room;
+
+  init_world_rooms(initial, 3);
+
+  memset(&saver, 0, sizeof(saver));
+  memset(&other, 0, sizeof(other));
+  memset(&saver_olc, 0, sizeof(saver_olc));
+  memset(&other_olc, 0, sizeof(other_olc));
+
+  /* Draft created while diagonals are enabled. */
+  CONFIG_DIAGONAL_DIRS = TRUE;
+  other_room = make_draft_room(200, 0);
+  other_room->dir_option[NORTHWEST] = make_exit(0);
+  other_room->dir_option[NORTHEAST] = make_exit(2);
+  other_room->dir_option[SOUTHWEST] = make_exit(NOWHERE);
+  other_olc.room = other_room;
+  other_olc.number = 200;
+  other_olc.zone_num = 0;
+  other.olc = &other_olc;
+  STATE(&other) = CON_REDIT;
+
+  /* Administrator disables diagonals before another builder inserts room 150. */
+  CONFIG_DIAGONAL_DIRS = FALSE;
+
+  saver_room = make_draft_room(NOWHERE, 0);
+  saver_olc.room = saver_room;
+  saver_olc.number = 150;
+  saver_olc.zone_num = 0;
+  saver.olc = &saver_olc;
+  STATE(&saver) = CON_REDIT;
+
+  saver.next = &other;
+  descriptor_list = &saver;
+
+  redit_save_internally(&saver);
+
+  /* Re-enabling diagonals must still show the draft exits targeting the right rooms. */
+  CONFIG_DIAGONAL_DIRS = TRUE;
+
+  TEST_ASSERT_EQUAL_UINT16(1, real_room(150));
+  TEST_ASSERT_EQUAL_UINT16(3, real_room(300));
+  TEST_ASSERT_EQUAL_UINT16(0, other_room->dir_option[NORTHWEST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(3, other_room->dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, other_room->dir_option[SOUTHWEST]->to_room);
+
+  free_test_room(saver_room);
+  free(saver_room);
+  free_test_room(other_room);
+  free(other_room);
+}
+
 static void test_new_command_zero_initializes_reset_com(void)
 {
   struct zone_data draft_zone;
@@ -485,6 +541,7 @@ int main(void)
   RUN_TEST(test_add_room_preserves_zedit_door_direction_and_shifts_room_refs);
   RUN_TEST(test_update_existing_room_does_not_shift_open_drafts);
   RUN_TEST(test_add_room_skips_incomplete_editor_descriptors_safely);
+  RUN_TEST(test_add_room_updates_diagonal_draft_exit_while_diagonals_disabled);
   RUN_TEST(test_new_command_zero_initializes_reset_com);
   return UNITY_END();
 }

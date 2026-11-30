@@ -367,7 +367,7 @@ void redit_save_internally(struct descriptor_data *d)
             break;
           }
     } else if (STATE(dsc) == CON_REDIT && OLC(dsc) && OLC_ROOM(dsc)) {
-      for (j = 0; j < DIR_COUNT; j++) {
+      for (j = 0; j < NUM_OF_DIRS; j++) {
         struct room_direction_data *exit = OLC_ROOM(dsc)->dir_option[j];
         if (exit && exit->to_room != NOWHERE && exit->to_room >= room_num)
           exit->to_room++;
