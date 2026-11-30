@@ -364,6 +364,27 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     endif()
     add_test(NAME test_world_editor_delete COMMAND test_world_editor_delete)
 
+    add_executable(test_redit_save_drafts
+        ${UNITY_SRC}
+        ${STUBS_SRC}
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/redit.c
+        ${MUD_SRCDIR}/genwld.c
+        ${MUD_SRCDIR}/genzon.c
+        ${MUD_SRCDIR}/genolc.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_redit_save_drafts.c
+    )
+    target_include_directories(test_redit_save_drafts PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_redit_save_drafts PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_redit_save_drafts APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_redit_save_drafts APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    add_test(NAME test_redit_save_drafts COMMAND test_redit_save_drafts)
+
     if(UNIX)
         add_mud_test(test_trigger_save
             ${MUD_SRCDIR}/utils.c
