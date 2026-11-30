@@ -497,3 +497,18 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         endif()
     endif()
 endif()
+
+# Run every suite from a build-owned working directory so it stays valid even
+# if disposable test-results/ reports are cleared without reconfiguring.
+# The game opens its log/ topic files as ../log/<name>, relative to lib/; from
+# tests/ in an in-source build that is the game's own log/ directory, and the
+# suites' deliberate SYSERRs, OLC messages, and test deaths would land in the
+# real logs.  From CMakeFiles/test-run/, ../log/ names CMakeFiles/log/, which
+# does not exist, and the game skips a topic file it cannot open.
+# Keep this block last in the file, after every add_test() call.
+get_property(MUD_TESTS DIRECTORY PROPERTY TESTS)
+if(MUD_TESTS)
+    set(TEST_RUN_DIR "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/test-run")
+    file(MAKE_DIRECTORY "${TEST_RUN_DIR}")
+    set_tests_properties(${MUD_TESTS} PROPERTIES WORKING_DIRECTORY "${TEST_RUN_DIR}")
+endif()

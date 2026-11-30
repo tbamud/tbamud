@@ -215,21 +215,29 @@ test_world_editor_delete: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 # ---------------------------------------------------------------------------
 # Run all tests and produce JUnit XML files in test-results/
 # ---------------------------------------------------------------------------
-# Each suite runs from inside test-results/.  The game opens its log/ topic
-# files (errors, rip, olc, ...) as ../log/<name>, relative to lib/, and from
-# tests/ that path is the game's own log/ directory: every run would add the
-# suites' deliberate SYSERRs and test deaths to the real logs.  From
-# test-results/ it names tests/log/, which does not exist, and the game skips
-# a topic file it cannot open.
+# Each suite runs from inside a fresh temporary working directory rather than
+# tests/ or test-results/.  The game opens its log/ topic files (errors, rip,
+# olc, ...) as ../log/<name>, relative to lib/, and from tests/ that path is
+# the game's own log/ directory: every run would add the suites' deliberate
+# SYSERRs, OLC messages, and test deaths to the real logs.  Running from
+# $$run_dir/work keeps ../log/ pointing at a nonexistent sibling even if
+# tests/test-results is a symlink to an external directory, and invoking
+# $$tests_dir/$$t resolves each binary directly from tests/.
 test: $(TESTS)
 	@echo "=========================================="
 	@echo "Running tbaMUD unit tests"
 	@echo "=========================================="
 	@mkdir -p test-results
 	@status=0; \
+	tests_dir=$$(pwd); \
+	run_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/tbamud-test-run-XXXXXX") || exit 1; \
+	trap 'rm -rf "$$run_dir"' EXIT; \
+	trap 'rm -rf "$$run_dir"; exit 130' INT; \
+	trap 'rm -rf "$$run_dir"; exit 143' TERM; \
+	mkdir "$$run_dir/work" || exit 1; \
 	for t in $(TESTS); do \
 		t_start=$$(date +%s%3N); \
-		(cd test-results && ../$$t) > test-results/$$t.out 2>&1; \
+		(cd "$$run_dir/work" && "$$tests_dir/$$t") > test-results/$$t.out 2>&1; \
 		rc=$$?; \
 		t_end=$$(date +%s%3N); \
 		elapsed=$$(awk "BEGIN{printf \"%.3f\", ($$t_end - $$t_start)/1000}"); \
