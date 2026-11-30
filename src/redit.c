@@ -211,8 +211,10 @@ void redit_setup_existing(struct descriptor_data *d, int real_num)
   room->name = str_udup(world[real_num].name);
   room->description = str_udup(world[real_num].description);
 
-  /* Exits - We allocate only if necessary. */
-  for (counter = 0; counter < DIR_COUNT; counter++) {
+  /* Exits - We allocate only if necessary. Copy all NUM_OF_DIRS slots so
+   * diagonal exits do not remain aliased to world[real_num] when diagonals
+   * are temporarily disabled via cedit. */
+  for (counter = 0; counter < NUM_OF_DIRS; counter++) {
     if (world[real_num].dir_option[counter]) {
       CREATE(room->dir_option[counter], struct room_direction_data, 1);
 
@@ -301,7 +303,7 @@ void redit_save_internally(struct descriptor_data *d)
    * "undefined", which is not a keyword anybody typed and not one the
    * builder wants written to the world file.  Testing NULL alone kept the
    * exit in the commonest way of creating a blank one. */
-  for (j = 0; j < DIR_COUNT; j++) {
+  for (j = 0; j < NUM_OF_DIRS; j++) {
     struct room_direction_data *exit = OLC_ROOM(d)->dir_option[j];
 
     if (exit && exit->to_room == NOWHERE && exit->exit_info == 0 &&
@@ -349,27 +351,29 @@ void redit_save_internally(struct descriptor_data *d)
     if (dsc == d)
       continue;
 
-    if (STATE(dsc) == CON_ZEDIT) {
-      for (j = 0; OLC_ZONE(dsc)->cmd[j].command != 'S'; j++)
-        switch (OLC_ZONE(dsc)->cmd[j].command) {
+    if (STATE(dsc) == CON_ZEDIT && OLC(dsc) && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
+      struct reset_com *command;
+      for (command = OLC_ZONE(dsc)->cmd; command->command != 'S'; command++)
+        switch (command->command) {
           case 'O':
           case 'M':
           case 'T':
           case 'V':
-            OLC_ZONE(dsc)->cmd[j].arg3 += (OLC_ZONE(dsc)->cmd[j].arg3 >= room_num);
+            if (command->arg3 != NOWHERE && command->arg3 >= room_num)
+              command->arg3++;
             break;
           case 'D':
-            OLC_ZONE(dsc)->cmd[j].arg2 += (OLC_ZONE(dsc)->cmd[j].arg2 >= room_num);
-            /* Fall through */
           case 'R':
-            OLC_ZONE(dsc)->cmd[j].arg1 += (OLC_ZONE(dsc)->cmd[j].arg1 >= room_num);
+            if (command->arg1 != NOWHERE && command->arg1 >= room_num)
+              command->arg1++;
             break;
           }
-    } else if (STATE(dsc) == CON_REDIT) {
-      for (j = 0; j < DIR_COUNT; j++)
-        if (OLC_ROOM(dsc)->dir_option[j])
-          if (OLC_ROOM(dsc)->dir_option[j]->to_room >= room_num)
-            OLC_ROOM(dsc)->dir_option[j]->to_room++;
+    } else if (STATE(dsc) == CON_REDIT && OLC(dsc) && OLC_ROOM(dsc)) {
+      for (j = 0; j < NUM_OF_DIRS; j++) {
+        struct room_direction_data *exit = OLC_ROOM(dsc)->dir_option[j];
+        if (exit && exit->to_room != NOWHERE && exit->to_room >= room_num)
+          exit->to_room++;
+      }
     }
   }
 }
@@ -753,8 +757,13 @@ void redit_parse(struct descriptor_data *d, char *arg)
       break;
     case 'x':
     case 'X':
+      if (real_room(OLC_NUM(d)) == NOWHERE) {
+        write_to_output(d, "That room has never been saved -- quit without saving instead.\r\n");
+        redit_disp_menu(d);
+        return;
+      }
       /* Delete the room, prompt first. */
-      write_to_output(d, "Are you sure you want to delete this room? ");
+      write_to_output(d, "Are you sure you want to delete room %d? ", OLC_NUM(d));
       OLC_MODE(d) = REDIT_DELETE;
       break;
 
@@ -985,7 +994,9 @@ void redit_parse(struct descriptor_data *d, char *arg)
   
   case REDIT_DELETE:
     if (*arg == 'y' || *arg == 'Y') {
-      if (delete_room(real_room(OLC_ROOM(d)->number))) {
+      room_rnum drnum = real_room(OLC_NUM(d));
+
+      if (drnum != NOWHERE && delete_room(drnum)) {
         write_to_output(d, "Room deleted.\r\n");
         /* Same toggle the save path honours.  save_all() writes the room
          * file and every zone file delete_room() just flagged -- and
@@ -994,10 +1005,17 @@ void redit_parse(struct descriptor_data *d, char *arg)
         if (CONFIG_OLC_SAVE && !save_all())
           write_to_output(d, "Not every world file that was waiting to be "
                              "saved could be written; see the syslog.\r\n");
-      } else
-        write_to_output(d, "Couldn't delete the room!.\r\n");
 
-      cleanup_olc(d, CLEANUP_ALL);
+        /* Free the editor's detached script list along with the working copy. */
+        OLC_ROOM(d)->proto_script = OLC_SCRIPT(d);
+        OLC_SCRIPT(d) = NULL;
+        cleanup_olc(d, CLEANUP_ALL);
+        return;
+      }
+      /* Nothing was deleted, so keep the session open rather than
+       * discarding the builder's unsaved work. */
+      write_to_output(d, "Couldn't delete the room!\r\n");
+      redit_disp_menu(d);
       return;
     } else if (*arg == 'n' || *arg == 'N') {
       redit_disp_menu(d);
