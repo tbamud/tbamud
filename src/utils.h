@@ -89,6 +89,8 @@ char * convert_from_tabs(char * string);
 int count_non_protocol_chars(char * str);
 char *right_trim_whitespace(const char *string);
 void remove_from_string(char *string, const char *to_remove);
+int apply_happy_hour_exp_bonus(int gain);
+int calculate_exp_gain(const struct char_data *ch, int gain);
 
 /* Public functions made available form weather.c */
 void weather_and_time(int mode);
@@ -151,7 +153,6 @@ int	mana_gain(struct char_data *ch);
 int	hit_gain(struct char_data *ch);
 int	move_gain(struct char_data *ch);
 void	set_title(struct char_data *ch, char *title);
-int	apply_happy_hour_exp_bonus(int gain);
 void	gain_exp(struct char_data *ch, int gain);
 void	gain_exp_regardless(struct char_data *ch, int gain);
 void	gain_condition(struct char_data *ch, int condition, int value);

@@ -370,15 +370,14 @@ static void perform_group_gain(struct char_data *ch, int base,
   int share, award;
 
   share = MIN(CONFIG_MAX_EXP_GAIN, MAX(1, base));
-  award = apply_happy_hour_exp_bonus(share);
-  award = MIN(CONFIG_MAX_EXP_GAIN, award);
+  award = MIN(CONFIG_MAX_EXP_GAIN, calculate_exp_gain(ch, share));
 
   if (award > 1)
     send_to_char(ch, "You receive your share of experience -- %d points.\r\n", award);
   else
     send_to_char(ch, "You receive your share of experience -- one measly little point!\r\n");
 
-  /* gain_exp applies the bonus for player characters. */
+  /* gain_exp applies the bonus and cap for player characters. */
   gain_exp(ch, IS_NPC(ch) ? award : share);
   change_alignment(ch, victim);
 }
@@ -423,9 +422,7 @@ static void solo_gain(struct char_data *ch, struct char_data *victim)
 
   exp = MAX(exp, 1);
 
-  award = apply_happy_hour_exp_bonus(exp);
-  if (!IS_NPC(ch))
-    award = MIN(CONFIG_MAX_EXP_GAIN, award);
+  award = calculate_exp_gain(ch, exp);
 
   if (award > 1)
     send_to_char(ch, "You receive %d experience points.\r\n", award);
