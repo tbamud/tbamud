@@ -272,9 +272,6 @@ void gain_exp_regardless(struct char_data *ch, int gain)
   int is_altered = FALSE;
   int num_levels = 0;
 
-  if ((IS_HAPPYHOUR) && (IS_HAPPYEXP))
-    gain += (int)((float)gain * ((float)HAPPY_EXP / (float)(100)));
-
   GET_EXP(ch) += gain;
   if (GET_EXP(ch) < 0)
     GET_EXP(ch) = 0;
