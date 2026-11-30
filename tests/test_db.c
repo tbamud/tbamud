@@ -10,6 +10,9 @@
 #include "unity.h"
 #include "../src/db.c"
 
+extern bitvector_t autowiz_asciiflag_conv(char *flag);
+extern int autowiz_render_index(const char *index_contents, char *out, size_t out_size);
+
 #ifdef UNITY_SUPPORT_64
 #define TEST_ASSERT_FLAGS(expected, actual) TEST_ASSERT_EQUAL_HEX64((expected), (actual))
 #else
@@ -142,7 +145,7 @@ void test_check_bitvector_names_passes_known_bits(void)
   int flags[RF_ARRAY_MAX] = { 0 };
 
   flags[0] = asciiflag_conv("abcd");
-  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[0], 4, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[0], 0, 4, "room #1", "room"));
   TEST_ASSERT_EQUAL_INT(0, log_count);
 }
 
@@ -153,7 +156,7 @@ void test_check_bitvector_names_reports_only_the_unknown_bit(void)
   int flags[RF_ARRAY_MAX] = { 0 };
 
   flags[0] = asciiflag_conv("af");
-  TEST_ASSERT_EQUAL_INT(TRUE, check_bitvector_names(flags[0], 4, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(TRUE, check_bitvector_names(flags[0], 0, 4, "room #1", "room"));
   TEST_ASSERT_EQUAL_INT(1, log_count);
   TEST_ASSERT_EQUAL_INT(1, logged_with("bit 5 ("));
 }
@@ -167,7 +170,7 @@ void test_check_bitvector_names_reports_bit_31_once(void)
 
   flags[0] = asciiflag_conv("aF");
   TEST_ASSERT_TRUE(flags[0] < 0);
-  TEST_ASSERT_EQUAL_INT(TRUE, check_bitvector_names(flags[0], 4, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(TRUE, check_bitvector_names(flags[0], 0, 4, "room #1", "room"));
   TEST_ASSERT_EQUAL_INT(1, log_count);
   TEST_ASSERT_EQUAL_INT(1, logged_with("bit 31 ("));
   TEST_ASSERT_EQUAL_INT(0, logged_with("bit 32 ("));
@@ -182,9 +185,78 @@ void test_check_bitvector_names_passes_a_fully_named_word(void)
 
   strcpy(all, flag_letters);
   flags[0] = asciiflag_conv(all);
-  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[0], 32, "room #1", "room"));
-  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[0], 40, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[0], 0, 32, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[0], 0, 40, "room #1", "room"));
   TEST_ASSERT_EQUAL_INT(0, log_count);
+}
+
+/* namecount == 0 used to shift right by the full type width. */
+void test_check_bitvector_names_handles_zero_known_bits(void)
+{
+  int flags[RF_ARRAY_MAX] = { 0 };
+
+  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[0], 0, 0, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(0, log_count);
+
+  flags[0] = asciiflag_conv("a");
+  TEST_ASSERT_EQUAL_INT(TRUE, check_bitvector_names(flags[0], 0, 0, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(1, log_count);
+  TEST_ASSERT_EQUAL_INT(1, logged_with("bit 0 ("));
+}
+
+/* Words past word 0 represent bits 32 and up.  When a table defines 17
+ * flags, 'a' in word 1 is bit 32 (unknown), and when a table defines 40
+ * flags, word 1 knows bits 32-39 ('a'-'h') and rejects bit 40 ('i'). */
+void test_check_bitvector_names_validates_second_word_against_absolute_bits(void)
+{
+  int flags[RF_ARRAY_MAX] = { 0 };
+
+  flags[1] = asciiflag_conv("a");
+  TEST_ASSERT_EQUAL_INT(TRUE, check_bitvector_names(flags[1], 1, 17, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(1, log_count);
+  TEST_ASSERT_EQUAL_INT(1, logged_with("bit 32 (0 through 16 known)"));
+
+  log_count = 0;
+  flags[1] = asciiflag_conv("abcdefgh");
+  TEST_ASSERT_EQUAL_INT(FALSE, check_bitvector_names(flags[1], 1, 40, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(0, log_count);
+
+  flags[1] = asciiflag_conv("i");
+  TEST_ASSERT_EQUAL_INT(TRUE, check_bitvector_names(flags[1], 1, 40, "room #1", "room"));
+  TEST_ASSERT_EQUAL_INT(1, log_count);
+  TEST_ASSERT_EQUAL_INT(1, logged_with("bit 40 (0 through 39 known)"));
+}
+
+/* autowiz reads the same player index file as db.c/players.c, so its flag
+ * reader must apply the same 32-bit bounds: 'G' must be ignored rather than
+ * wrapping to bit 0 (PINDEX_DELETED) and dropping a wizard from the wizlist. */
+void test_autowiz_matches_db_flag_reader_and_keeps_wizard_with_G_flag(void)
+{
+  char field[2] = "";
+  char wizlist[1024];
+  int i;
+  const char *index_text =
+    "1 merlin 34 G 1000\n"
+    "2 gone 34 a 1000\n"
+    "3 hidden 34 d 1000\n"
+    "~\n";
+
+  for (i = 0; flag_letters[i]; i++) {
+    field[0] = flag_letters[i];
+    TEST_ASSERT_FLAGS(asciiflag_conv(field), autowiz_asciiflag_conv(field));
+  }
+  TEST_ASSERT_FLAGS(asciiflag_conv("0"), autowiz_asciiflag_conv("0"));
+  TEST_ASSERT_FLAGS(asciiflag_conv("1024"), autowiz_asciiflag_conv("1024"));
+
+  log_count = 0;
+  TEST_ASSERT_FLAGS(0, asciiflag_conv("G"));
+  TEST_ASSERT_FLAGS(0, autowiz_asciiflag_conv("G"));
+  TEST_ASSERT_FLAGS(asciiflag_conv("aZc"), autowiz_asciiflag_conv("aZc"));
+
+  TEST_ASSERT_EQUAL_INT(1, autowiz_render_index(index_text, wizlist, sizeof(wizlist)));
+  TEST_ASSERT_NOT_NULL(strstr(wizlist, "Merlin"));
+  TEST_ASSERT_NULL(strstr(wizlist, "Gone"));
+  TEST_ASSERT_NULL(strstr(wizlist, "Hidden"));
 }
 
 int main(void)
@@ -200,5 +272,8 @@ int main(void)
   RUN_TEST(test_check_bitvector_names_reports_only_the_unknown_bit);
   RUN_TEST(test_check_bitvector_names_reports_bit_31_once);
   RUN_TEST(test_check_bitvector_names_passes_a_fully_named_word);
+  RUN_TEST(test_check_bitvector_names_handles_zero_known_bits);
+  RUN_TEST(test_check_bitvector_names_validates_second_word_against_absolute_bits);
+  RUN_TEST(test_autowiz_matches_db_flag_reader_and_keeps_wizard_with_G_flag);
   return UNITY_END();
 }

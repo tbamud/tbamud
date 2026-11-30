@@ -357,6 +357,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     add_executable(test_db
         ${UNITY_SRC}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_db.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_db_autowiz.c
     )
     target_include_directories(test_db PRIVATE ${TEST_INCLUDES})
     target_compile_options(test_db PRIVATE ${TEST_CFLAGS}

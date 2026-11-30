@@ -133,7 +133,7 @@ struct happyhour happy_data = {0,0,0,0};
 static int converting = FALSE;
 
 /* Local (file scope) utility functions */
-static int check_bitvector_names(unsigned int bits, size_t namecount, const char *whatami, const char *whatbits);
+static int check_bitvector_names(unsigned int bits, unsigned int word, size_t namecount, const char *whatami, const char *whatbits);
 static int check_object_spell_number(struct obj_data *obj, int val);
 static int check_object_level(struct obj_data *obj, int val);
 static int check_object(struct obj_data *);
@@ -1231,9 +1231,11 @@ static bitvector_t asciiflag_bits(char *flag, int offset)
   char *p;
 
   for (p = flag; *p; p++) {
-    if (islower(*p))
+    unsigned char ch = (unsigned char)*p;
+
+    if (islower(ch))
       bit = *p - 'a' + offset;
-    else if (isupper(*p))
+    else if (isupper(ch))
       bit = 26 + (*p - 'A') + offset;
     else
       bit = -1;
@@ -1245,7 +1247,7 @@ static bitvector_t asciiflag_bits(char *flag, int offset)
       flags |= (bitvector_t)1 << bit;
 
     /* Allow the first character to be a minus sign */
-    if (!isdigit(*p) && (*p != '-' || p != flag))
+    if (!isdigit(ch) && (*p != '-' || p != flag))
       is_num = FALSE;
   }
 
@@ -1401,7 +1403,7 @@ void parse_room(FILE *fl, int virtual_nr)
    sprintf(flags, "room #%d", virtual_nr);	/* sprintf: OK (until 399-bit integers) */
 
     /* No need to scan the other three sections; they're 0 anyway. */
-    check_bitvector_names(world[room_nr].room_flags[0], room_bits_count, flags, "room");
+    check_bitvector_names(world[room_nr].room_flags[0], 0, room_bits_count, flags, "room");
 
     if(bitsavetodisk) { /* Maybe the implementor just wants to look at the 128bit files */
       /* The checks above have already placed this room inside
@@ -1431,8 +1433,8 @@ void parse_room(FILE *fl, int virtual_nr)
     world[room_nr].room_flags[3] = asciiflag_conv(flags4);
 
     sprintf(flags, "room #%d", virtual_nr);	/* sprintf: OK (until 399-bit integers) */
-    for(taeller=0; taeller < AF_ARRAY_MAX; taeller++)
-      check_bitvector_names(world[room_nr].room_flags[taeller], room_bits_count, flags, "room");
+    for (taeller = 0; taeller < RF_ARRAY_MAX; taeller++)
+      check_bitvector_names(world[room_nr].room_flags[taeller], taeller, room_bits_count, flags, "room");
 
     /* Added Sanity check.  Sectors run 0 to NUM_ROOM_SECTORS - 1, so the
      * test has to be >=: sector 10 was passing it and then indexing
@@ -1961,7 +1963,7 @@ void parse_mobile(FILE *mob_f, int nr)
     MOB_FLAGS(mob_proto + i)[1] = 0;
     MOB_FLAGS(mob_proto + i)[2] = 0;
     MOB_FLAGS(mob_proto + i)[3] = 0;
-    check_bitvector_names(MOB_FLAGS(mob_proto + i)[0], action_bits_count, buf2, "mobile");
+    check_bitvector_names(MOB_FLAGS(mob_proto + i)[0], 0, action_bits_count, buf2, "mobile");
 
     AFF_FLAGS(mob_proto + i)[0] = asciiflag_conv_aff(f2);
     AFF_FLAGS(mob_proto + i)[1] = 0;
@@ -1978,7 +1980,7 @@ void parse_mobile(FILE *mob_f, int nr)
     if (MOB_FLAGGED(mob_proto + i, MOB_AGGRESSIVE) && MOB_FLAGGED(mob_proto + i, MOB_AGGR_EVIL))
       REMOVE_BIT_AR(MOB_FLAGS(mob_proto + i), MOB_AGGR_EVIL);
 
-    check_bitvector_names(AFF_FLAGS(mob_proto + i)[0], affected_bits_count, buf2, "mobile affect");
+    check_bitvector_names(AFF_FLAGS(mob_proto + i)[0], 0, affected_bits_count, buf2, "mobile affect");
 
     /* This is necessary, since if we have conventional world files, &letter is
      * loaded into f4 instead of the letter characters. So what we do, is copy
@@ -2021,8 +2023,8 @@ void parse_mobile(FILE *mob_f, int nr)
     MOB_FLAGS(mob_proto + i)[1] = asciiflag_conv(f2);
     MOB_FLAGS(mob_proto + i)[2] = asciiflag_conv(f3);
     MOB_FLAGS(mob_proto + i)[3] = asciiflag_conv(f4);
-    for(taeller=0; taeller < AF_ARRAY_MAX; taeller++)
-      check_bitvector_names(MOB_FLAGS(mob_proto + i)[taeller], action_bits_count, buf2, "mobile");
+    for (taeller = 0; taeller < PM_ARRAY_MAX; taeller++)
+      check_bitvector_names(MOB_FLAGS(mob_proto + i)[taeller], taeller, action_bits_count, buf2, "mobile");
 
     AFF_FLAGS(mob_proto + i)[0] = asciiflag_conv(f5);
     AFF_FLAGS(mob_proto + i)[1] = asciiflag_conv(f6);
@@ -2031,8 +2033,8 @@ void parse_mobile(FILE *mob_f, int nr)
 
     GET_ALIGNMENT(mob_proto + i) = t[2];
 
-    for(taeller=0; taeller < AF_ARRAY_MAX; taeller++)
-      check_bitvector_names(AFF_FLAGS(mob_proto + i)[taeller], affected_bits_count, buf2, "mobile affect");
+    for (taeller = 0; taeller < AF_ARRAY_MAX; taeller++)
+      check_bitvector_names(AFF_FLAGS(mob_proto + i)[taeller], taeller, affected_bits_count, buf2, "mobile affect");
   } else {
     log("SYSERR: Format error after string section of mob #%d\n ...expecting line of form '# # # {S | E}'", nr);
     exit(1);
@@ -4100,11 +4102,12 @@ static int check_object(struct obj_data *obj)
   }
 
   snprintf(objname, sizeof(objname), "Object #%d (%s)", GET_OBJ_VNUM(obj), obj->short_description);
-  for(y = 0; y < TW_ARRAY_MAX; y++) {
-    error |= check_bitvector_names(GET_OBJ_WEAR(obj)[y], wear_bits_count, objname, "object wear");
-    error |= check_bitvector_names(GET_OBJ_EXTRA(obj)[y], extra_bits_count, objname, "object extra");
-    error |= check_bitvector_names(GET_OBJ_AFFECT(obj)[y], affected_bits_count, objname, "object affect");
-  }
+  for (y = 0; y < TW_ARRAY_MAX; y++)
+    error |= check_bitvector_names(GET_OBJ_WEAR(obj)[y], y, wear_bits_count, objname, "object wear");
+  for (y = 0; y < EF_ARRAY_MAX; y++)
+    error |= check_bitvector_names(GET_OBJ_EXTRA(obj)[y], y, extra_bits_count, objname, "object extra");
+  for (y = 0; y < AF_ARRAY_MAX; y++)
+    error |= check_bitvector_names(GET_OBJ_AFFECT(obj)[y], y, affected_bits_count, objname, "object affect");
 
   switch (GET_OBJ_TYPE(obj)) {
   case ITEM_DRINKCON:
@@ -4220,7 +4223,7 @@ static int check_object_level(struct obj_data *obj, int val)
   return (error);
 }
 
-/* bits is one word of a flag array -- every caller passes an int element of
+/* bits is word `word` of a flag array -- every caller passes an int element of
  * one -- so take it as the 32-bit unsigned word it is.  As a bitvector_t it
  * was sign-extended on 64-bit builds: a word with bit 31 set arrived with
  * bits 32-63 set too.  The loop's `1 << flagnum` was on an int, undefined
@@ -4228,20 +4231,31 @@ static int check_object_level(struct obj_data *obj, int val)
  * mirroring the word's real ones: bit 63 for bit 31, bit 32 for bit 0.
  *
  * The early return used to shift by the width less namecount, a wrapped and
- * undefined count once namecount passes the width.  A word with a name for
- * every bit has no unknown ones. */
-static int check_bitvector_names(unsigned int bits, size_t namecount, const char *whatami, const char *whatbits)
+ * undefined count once namecount passes the width.  Passing the word index
+ * lets words past word 0 compare against the remaining known bits instead of
+ * reusing word 0's count and log the absolute bit number (32+ for word 1). */
+static int check_bitvector_names(unsigned int bits, unsigned int word, size_t namecount, const char *whatami, const char *whatbits)
 {
+  const unsigned int word_bits = sizeof(bits) * 8;
+  size_t base = (size_t)word * word_bits;
+  unsigned int word_known = 0;
   unsigned int flagnum;
   bool error = FALSE;
 
-  /* See if any bits are set above the ones we know about. */
-  if (namecount >= sizeof(bits) * 8 || !(bits >> namecount))
+  if (namecount > base) {
+    if (namecount - base >= word_bits)
+      return (FALSE);
+    word_known = (unsigned int)(namecount - base);
+  }
+
+  /* See if any bits are set above the ones we know about in this word. */
+  if (!(bits >> word_known))
     return (FALSE);
 
-  for (flagnum = namecount; flagnum < sizeof(bits) * 8; flagnum++)
+  for (flagnum = word_known; flagnum < word_bits; flagnum++)
     if ((1U << flagnum) & bits) {
-      log("SYSERR: %s has unknown %s flag, bit %d (0 through %d known).", whatami, whatbits, flagnum, (int)namecount - 1);
+      log("SYSERR: %s has unknown %s flag, bit %u (0 through %d known).",
+          whatami, whatbits, (unsigned int)(base + flagnum), (int)namecount - 1);
       error = TRUE;
     }
 
