@@ -120,3 +120,4 @@ autom4te.cache/
 tests/test_genolc_savers
 tests/test_boards
 tests/test_redit_save_drafts
+tests/test_oasis_dig_buildwalk
