@@ -12,8 +12,6 @@
 
 cmake_minimum_required(VERSION 3.12)
 
-enable_testing()
-
 # ---------------------------------------------------------------------------
 # Common settings shared by all test targets
 # ---------------------------------------------------------------------------
@@ -367,6 +365,20 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     add_test(NAME test_world_editor_delete COMMAND test_world_editor_delete)
 
     if(UNIX)
+        add_mud_test(test_trigger_save
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/dg_olc.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_trigger_save.c
+        )
+        target_compile_options(test_trigger_save PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_trigger_save APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_trigger_save APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
         add_mud_test(test_house_save
             ${MUD_SRCDIR}/utils.c
             ${MUD_SRCDIR}/random.c
