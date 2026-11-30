@@ -12,6 +12,7 @@
 
 #include "conf.h"
 #include "sysdep.h"
+#include <limits.h>
 #include "structs.h"
 #include "utils.h"
 #include "db.h"
@@ -1782,4 +1783,28 @@ void remove_from_string(char *string, const char *to_remove)
         }
     }
     
+}
+
+int apply_happy_hour_exp_bonus(int gain)
+{
+  if (gain > 0 && IS_HAPPYHOUR && IS_HAPPYEXP) {
+    long long total = (long long)gain + ((long long)gain * HAPPY_EXP) / 100;
+    return total > INT_MAX ? INT_MAX : (int)total;
+  }
+  return gain;
+}
+
+int calculate_exp_gain(const struct char_data *ch, int gain)
+{
+  if (!IS_NPC(ch) && (GET_LEVEL(ch) < 1 || GET_LEVEL(ch) >= LVL_IMMORT))
+    return 0;
+
+  if (gain <= 0)
+    return gain;
+
+  gain = apply_happy_hour_exp_bonus(gain);
+  if (!IS_NPC(ch))
+    gain = MIN(MAX(0, CONFIG_MAX_EXP_GAIN), gain);
+
+  return gain;
 }

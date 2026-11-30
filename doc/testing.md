@@ -47,7 +47,11 @@ make test
 `make test` performs the following steps for each test binary:
 
 1. Compiles the test binary (if not already up to date).
-2. Runs the binary and captures stdout/stderr to `test-results/<name>.out`.
+2. Runs the binary from inside `test-results/` and captures stdout/stderr to
+   `test-results/<name>.out`.  From `tests/`, the game's `../log/` topic paths
+   would resolve to the real `log/` directory beside `lib/`, appending the
+   suites' deliberate SYSERRs, OLC messages, and test deaths to `log/errors`,
+   `log/olc`, and `log/rip`.
 3. Measures wall-clock elapsed time.
 4. Converts the Unity output to JUnit XML via `unity_to_junit.py`, writing
    `test-results/<name>.xml`.
@@ -68,6 +72,18 @@ cd tests
 make clean
 ```
 
+With CMake, build from a top-level build directory and run CTest directly from it
+(CTest likewise runs each suite from an isolated working directory under the
+build tree so `../log/` cannot reach the game's `log/` directory):
+
+```sh
+mkdir -p build
+cd build
+cmake ..
+cmake --build .
+ctest --output-on-failure
+```
+
 ## Test suites
 
 | Binary | Source under test | Test file |
@@ -77,6 +93,7 @@ make clean
 | `test_interpreter` | `src/interpreter.c` | `test_interpreter.c` |
 | `test_class` | `src/class.c` | `test_class.c` |
 | `test_trigger_save` | Trigger deletion, deferred writes and `save_all` | `test_trigger_save.c` |
+| `test_db` | Flag fields and `check_bitvector_names()` in `src/db.c` | `test_db.c` |
 
 `test_trigger_save` injects failures in the mobile/object/room/reset savers
 while exercising the real trigger deletion, trigger-file writer and save-list
@@ -124,7 +141,12 @@ void test_str_cmp_equal_strings(void)
          $(COMPILE) -o $@ $^ $(LIBS)
      ```
 
-3. Re-run `./configure` from the repository root to regenerate
+3. Register the same suite in `tests/CMakeLists.txt` with `add_mud_test(...)`
+   so CTest stays in sync with Make (place targets that require section
+   garbage collection inside the `GNU|Clang` block, and targets that rely on
+   POSIX-only APIs inside its `if(UNIX)` block).
+
+4. Re-run `./configure` from the repository root to regenerate
    `tests/Makefile` from the updated `tests/Makefile.in`.
 
 ### Stubs
@@ -179,3 +201,21 @@ Run with `make test` as usual, or `make test_genolc_savers` followed by
 GCC/Clang. Linking requires section garbage collection to omit unrelated game
 functions. Native MSVC cannot link this isolated target and CMake skips it
 there; WSL/Linux execution is not a native Windows runtime check.
+
+## World file flag tests
+
+`test_db` checks how the loader reads a flag field: each letter
+`sprintascii()` writes ('a' to 'z', 'A' to 'F') comes back as its own bit,
+'F' as bit 31 alone, and a letter past those 32 bits is logged as a SYSERR
+and ignored. It checks the old-format affect reader, which shifts every
+letter one bit up, and verifies `src/util/autowiz.c` applies the same bounds
+to player index entries. It also checks that `check_bitvector_names()` reports
+only the unknown bits in a flag word across both word 0 (including bit 31)
+and higher words (bits 32 and up).
+
+`test_db.c` includes `src/db.c` to reach its static helpers, and
+`test_db_autowiz.c` includes `src/util/autowiz.c` with renamed entry points,
+so it links neither `db.c` on its own nor `test_stubs.c`, and it captures
+`log()` output itself. Like `test_genolc_savers`, it relies on section
+garbage collection to drop the rest of `db.c`, and CMake builds it only for
+GCC/Clang.

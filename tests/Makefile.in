@@ -34,7 +34,7 @@ STUBS_SRC  = test_stubs.c
 UTILS_SRC  = $(SRCDIR)/utils.c $(SRCDIR)/random.c
 
 # All test binaries
-TESTS = test_utils test_random test_interpreter test_class test_lists test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_flight test_shop test_house_save test_mail test_players test_world_editor_delete test_oasis_dig_buildwalk
+TESTS = test_utils test_random test_interpreter test_class test_lists test_handler test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_exp_gain test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display test_boards test_redit_save_drafts test_db test_oasis_dig_buildwalk
 .PHONY: all test clean
 
 all: $(TESTS)
@@ -60,9 +60,15 @@ test_mail: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
            $(SRCDIR)/genolc.c $(SRCDIR)/mail.c test_mail.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/mail.c,$^) $(LIBS)
 
+# test_objsave.c includes objsave.c to reach Crash_cryosave() and wrap genolc_install_file().
+test_objsave: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+              $(SRCDIR)/genolc.c $(SRCDIR)/objsave.c test_objsave.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/objsave.c,$^) $(LIBS)
+
+# test_players.c includes players.c to wrap write/flush/close/install calls.
 test_players: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
               $(SRCDIR)/genolc.c $(SRCDIR)/players.c test_players.c
-	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/players.c,$^) $(LIBS)
 
 # test_flight.c includes act.movement.c to reach its private flight and scuba checks.
 test_flight: $(UNITY_SRC) $(STUBS_SRC) $(SRCDIR)/act.item.c $(SRCDIR)/interpreter.c \
@@ -75,6 +81,23 @@ test_shop: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
            $(SRCDIR)/handler.c $(SRCDIR)/lists.c $(SRCDIR)/interpreter.c \
            $(SRCDIR)/constants.c $(SRCDIR)/shop.c test_shop.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/shop.c,$^) $(LIBS)
+
+# Section GC drops the rest of act.informative.c beyond do_areas().
+test_areas: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+            $(SRCDIR)/act.informative.c test_areas.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
+
+# Section GC drops the rest of act.other.c beyond do_display().
+test_display: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+              $(SRCDIR)/act.other.c test_display.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
+
+# test_exp_gain.c includes fight.c to reach solo_gain/perform_group_gain/group_gain.
+# Section GC drops unrelated combat, limits, and quest code.
+test_exp_gain: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+               $(SRCDIR)/lists.c $(SRCDIR)/limits.c $(SRCDIR)/quest.c \
+               $(SRCDIR)/fight.c test_exp_gain.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/fight.c,$^) $(LIBS)
 
 # ---------------------------------------------------------------------------
 # test_utils — covers src/utils.c
@@ -113,6 +136,13 @@ test_class: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 # ---------------------------------------------------------------------------
 test_lists: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
             $(SRCDIR)/lists.c test_lists.c
+	$(COMPILE) -o $@ $^ $(LIBS)
+
+# ---------------------------------------------------------------------------
+# test_handler — covers innate-affect handling in src/handler.c
+# ---------------------------------------------------------------------------
+test_handler: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+              $(SRCDIR)/handler.c $(SRCDIR)/lists.c test_handler.c
 	$(COMPILE) -o $@ $^ $(LIBS)
 
 # ---------------------------------------------------------------------------
@@ -161,6 +191,15 @@ test_quest: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
             $(SRCDIR)/interpreter.c $(SRCDIR)/dg_mobcmd.c test_quest.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
+# ---------------------------------------------------------------------------
+# test_db - covers the flag-field readers and check_bitvector_names() in
+# src/db.c.  test_db.c includes db.c to reach its static helpers, so db.c is
+# not compiled on its own and test_stubs.c is not linked.  Section GC drops
+# the rest of db.c, which needs the running game.
+# ---------------------------------------------------------------------------
+test_db: $(UNITY_SRC) test_db.c test_db_autowiz.c $(SRCDIR)/db.c $(SRCDIR)/util/autowiz.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(UNITY_SRC) test_db.c test_db_autowiz.c $(LIBS)
+
 test_editor_lifecycle: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                        $(SRCDIR)/lists.c $(SRCDIR)/handler.c \
                        $(SRCDIR)/interpreter.c $(SRCDIR)/act.comm.c \
@@ -194,6 +233,13 @@ test_oasis_dig_buildwalk: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 # ---------------------------------------------------------------------------
 # Run all tests and produce JUnit XML files in test-results/
 # ---------------------------------------------------------------------------
+# Each suite runs from inside test-results/.  The game opens its log/ topic
+# files (errors, rip, olc, ...) as ../log/<name>, relative to lib/, and from
+# tests/ that path is the game's own log/ directory: every run would add the
+# suites' deliberate SYSERRs, OLC messages, and test deaths to the real logs.
+# From test-results/, ../log/ names tests/log/, which does not exist, and the
+# game skips a topic file it cannot open.  Invoking $(CURDIR)/<suite> keeps
+# binary resolution working even if test-results is a symlink.
 test: $(TESTS)
 	@echo "=========================================="
 	@echo "Running tbaMUD unit tests"
@@ -202,7 +248,7 @@ test: $(TESTS)
 	@status=0; \
 	for t in $(TESTS); do \
 		t_start=$$(date +%s%3N); \
-		./$$t > test-results/$$t.out 2>&1; \
+		(cd test-results && "$(CURDIR)/$$t") > test-results/$$t.out 2>&1; \
 		rc=$$?; \
 		t_end=$$(date +%s%3N); \
 		elapsed=$$(awk "BEGIN{printf \"%.3f\", ($$t_end - $$t_start)/1000}"); \
@@ -231,3 +277,14 @@ test_genolc_savers: $(UNITY_SRC) test_genolc_savers.c \
                     $(SRCDIR)/genmob.c $(SRCDIR)/genobj.c $(SRCDIR)/genwld.c \
                     $(SRCDIR)/genolc.c $(SRCDIR)/genzon.c
 	$(COMPILE) -ffunction-sections -fdata-sections -o $@ $^ $(SAVER_LDFLAGS) $(LIBS)
+
+# test_boards.c includes boards.c to reach board state and wrap write/install calls.
+test_boards: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+             $(SRCDIR)/genolc.c $(SRCDIR)/boards.c test_boards.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/boards.c,$^) $(LIBS)
+
+test_redit_save_drafts: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+                        $(SRCDIR)/redit.c $(SRCDIR)/genwld.c \
+                        $(SRCDIR)/genzon.c $(SRCDIR)/genolc.c \
+                        test_redit_save_drafts.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)

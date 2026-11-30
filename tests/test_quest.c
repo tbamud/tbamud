@@ -126,6 +126,7 @@ enum { CAPTIVE, GUARD, PET };          /* mob rnums */
 #define Q_KILL    9   /* kill the guard */
 #define Q_RESCUE 10   /* save the captive */
 #define Q_CLEAR  11   /* clear the target room */
+#define Q_FIND   12   /* find the captive */
 
 static char empty[] = "";
 static struct room_data rooms[2];
@@ -2896,6 +2897,91 @@ static void test_a_pet_with_a_stale_combat_link_clears_pet_flag_after_nonlethal_
   assert_cleared(holder);
 }
 
+static void test_extra_mob_copies_do_not_advance_the_next_quest_stage(void)
+{
+  struct char_data *holder = new_player(HALL);
+
+  new_mob(CAPTIVE, CELL);
+  new_mob(CAPTIVE, CELL);
+  init_quest(&quests[0], Q_FIND, AQ_MOB_FIND, mobs[CAPTIVE].vnum);
+  init_quest(&quests[1], Q_KILL, AQ_MOB_KILL, mobs[GUARD].vnum);
+  quests[0].next_quest = Q_KILL;
+  quests[1].value[6] = 2;
+  total_quests = 2;
+
+  give_quest(holder, Q_FIND);
+  char_from_room(holder);
+  char_to_room(holder, CELL);
+
+  TEST_ASSERT_TRUE(is_complete(holder, Q_FIND));
+  TEST_ASSERT_EQUAL_INT(Q_KILL, GET_QUEST(holder));
+  TEST_ASSERT_FALSE(is_complete(holder, Q_KILL));
+  TEST_ASSERT_EQUAL_INT(2, GET_QUEST_COUNTER(holder));
+}
+
+static void test_multi_target_mob_find_stops_before_the_next_quest_stage(void)
+{
+  struct char_data *holder = new_player(HALL);
+
+  new_mob(CAPTIVE, CELL);
+  new_mob(CAPTIVE, CELL);
+  new_mob(CAPTIVE, CELL);
+  init_quest(&quests[0], Q_FIND, AQ_MOB_FIND, mobs[CAPTIVE].vnum);
+  init_quest(&quests[1], Q_KILL, AQ_MOB_KILL, mobs[GUARD].vnum);
+  quests[0].value[6] = 2;
+  quests[0].next_quest = Q_KILL;
+  total_quests = 2;
+
+  give_quest(holder, Q_FIND);
+  char_from_room(holder);
+  char_to_room(holder, CELL);
+
+  TEST_ASSERT_TRUE(is_complete(holder, Q_FIND));
+  TEST_ASSERT_EQUAL_INT(Q_KILL, GET_QUEST(holder));
+  TEST_ASSERT_FALSE(is_complete(holder, Q_KILL));
+  TEST_ASSERT_EQUAL_INT(1, GET_QUEST_COUNTER(holder));
+}
+
+static void test_multi_target_mob_find_counts_available_copies_in_room(void)
+{
+  struct char_data *holder = new_player(HALL);
+
+  new_mob(CAPTIVE, CELL);
+  new_mob(GUARD, CELL);
+  new_mob(CAPTIVE, CELL);
+  init_quest(&quests[0], Q_FIND, AQ_MOB_FIND, mobs[CAPTIVE].vnum);
+  quests[0].value[6] = 3;
+  total_quests = 1;
+
+  give_quest(holder, Q_FIND);
+  char_from_room(holder);
+  char_to_room(holder, CELL);
+
+  TEST_ASSERT_EQUAL_INT(Q_FIND, GET_QUEST(holder));
+  TEST_ASSERT_FALSE(is_complete(holder, Q_FIND));
+  TEST_ASSERT_EQUAL_INT(1, GET_QUEST_COUNTER(holder));
+}
+
+static void test_unchained_mob_find_completes_once_with_multiple_copies(void)
+{
+  struct char_data *holder = new_player(HALL);
+
+  new_mob(CAPTIVE, CELL);
+  new_mob(CAPTIVE, CELL);
+  init_quest(&quests[0], Q_FIND, AQ_MOB_FIND, mobs[CAPTIVE].vnum);
+  QST_POINTS(0) = 7;
+  total_quests = 1;
+
+  give_quest(holder, Q_FIND);
+  char_from_room(holder);
+  char_to_room(holder, CELL);
+
+  TEST_ASSERT_TRUE(is_complete(holder, Q_FIND));
+  TEST_ASSERT_EQUAL_INT(NOTHING, GET_QUEST(holder));
+  TEST_ASSERT_EQUAL_INT(0, GET_QUEST_COUNTER(holder));
+  TEST_ASSERT_EQUAL_INT(7, GET_QUESTPOINTS(holder));
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -3035,5 +3121,9 @@ int main(void)
   RUN_TEST(test_killing_the_last_guard_during_a_poison_death_clears_the_room);
   RUN_TEST(test_healing_a_captive_during_a_guards_poison_death_finishes_the_rescue);
   RUN_TEST(test_a_pet_with_a_stale_combat_link_clears_pet_flag_after_nonlethal_hit);
+  RUN_TEST(test_extra_mob_copies_do_not_advance_the_next_quest_stage);
+  RUN_TEST(test_multi_target_mob_find_stops_before_the_next_quest_stage);
+  RUN_TEST(test_multi_target_mob_find_counts_available_copies_in_room);
+  RUN_TEST(test_unchained_mob_find_completes_once_with_multiple_copies);
   return UNITY_END();
 }
