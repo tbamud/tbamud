@@ -17,11 +17,13 @@
 
 #if defined(CIRCLE_WINDOWS) || defined(_WIN32)
 #include <direct.h>
+#include <windows.h>
 #define aw_mkdir(p) _mkdir(p)
 #define aw_chdir(p) _chdir(p)
 #define aw_rmdir(p) _rmdir(p)
 #define aw_getcwd(b, s) _getcwd(b, s)
 #else
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #define aw_mkdir(p) mkdir((p), 0700)
@@ -53,8 +55,7 @@ static void autowiz_free_levels(void)
  * plrfiles/index directory and return the rendered wizlist in out. */
 int autowiz_render_index(const char *index_contents, char *out, size_t out_size)
 {
-  char orig_cwd[1024];
-  const char *tmp_dir = "test_db_autowiz_tmp";
+  char orig_cwd[4096], tmp_dir[4096];
   FILE *fp;
   size_t nread;
   int ok = 0;
@@ -66,14 +67,22 @@ int autowiz_render_index(const char *index_contents, char *out, size_t out_size)
   if (!aw_getcwd(orig_cwd, sizeof(orig_cwd)))
     return 0;
 
-  /* Clean any leftover directory from an aborted prior run. */
-  remove("test_db_autowiz_tmp/plrfiles/index");
-  remove("test_db_autowiz_tmp/wizlist.out");
-  aw_rmdir("test_db_autowiz_tmp/plrfiles");
-  aw_rmdir(tmp_dir);
+#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
+  {
+    char root[MAX_PATH];
 
-  if (aw_mkdir(tmp_dir) != 0)
+    if (!GetTempPathA(sizeof(root), root) ||
+        !GetTempFileNameA(root, "awz", 0, tmp_dir))
+      return 0;
+    if (!DeleteFileA(tmp_dir) || aw_mkdir(tmp_dir) != 0)
+      return 0;
+  }
+#else
+  strcpy(tmp_dir, "/tmp/tbamud-db-autowiz-XXXXXX");
+  if (!mkdtemp(tmp_dir))
     return 0;
+#endif
+
   if (aw_chdir(tmp_dir) != 0) {
     aw_rmdir(tmp_dir);
     return 0;
