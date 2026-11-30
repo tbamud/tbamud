@@ -13,9 +13,11 @@
 #include "interpreter.h"
 #include "db.h"
 #include "boards.h"
+#include "shop.h"
 #include "genolc.h"
 #include "genwld.h"
 #include "genzon.h"
+#include "genshp.h"
 #include "oasis.h"
 #include "improved-edit.h"
 #include "dg_olc.h"
@@ -658,6 +660,24 @@ static void redit_renumber_open_editors(struct descriptor_data *d,
                              "room you are editing now lead%s nowhere.\r\n",
                         dvnum, cleared, cleared == 1 ? "" : "s",
                         cleared == 1 ? "s" : "");
+    } else if (STATE(dsc) == CON_SEDIT && OLC_SHOP(dsc) && OLC_SHOP(dsc)->in_room) {
+      int cleared = 0;
+
+      /* S_ROOMS stores room vnums rather than rnums, so replace only exact
+       * matches for the deleted room (matching delete_room() in genwld.c and
+       * sedit_rooms_menu() in sedit.c) and leave higher vnums unchanged. */
+      for (j = 0; S_ROOM(OLC_SHOP(dsc), j) != NOWHERE; j++) {
+        if (S_ROOM(OLC_SHOP(dsc), j) == dvnum) {
+          S_ROOM(OLC_SHOP(dsc), j) = 0;
+          cleared++;
+        }
+      }
+      if (cleared)
+        write_to_output(dsc, "\r\nRoom %d has been deleted; %d room entr%s in "
+                             "the shop you are editing %s been reset to room "
+                             "0.\r\n", dvnum, cleared,
+                        cleared == 1 ? "y" : "ies",
+                        cleared == 1 ? "has" : "have");
     } else if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
       int dead = 0, on_it = FALSE;
       int editing = zedit_is_editing_command(OLC_MODE(dsc));

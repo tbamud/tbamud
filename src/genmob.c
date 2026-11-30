@@ -203,18 +203,40 @@ int delete_mobile(mob_rnum refpt)
     int zone_touched = FALSE;
 
     for (cmd_no = 0; ZCMD(zone, cmd_no).command != 'S'; cmd_no++)
-      if (ZCMD(zone, cmd_no).command == 'M'){
-       if (ZCMD(zone, cmd_no).arg1 == refpt) {
-        delete_zone_command(&zone_table[zone], cmd_no);
-        zone_touched = TRUE;
-        /* The next command has slid into this slot, so do not advance
-         * past it. */
-        cmd_no--;
+      if (ZCMD(zone, cmd_no).command == 'M') {
+        if (ZCMD(zone, cmd_no).arg1 == refpt) {
+          int dropped_obj = FALSE;
+
+          delete_zone_command(&zone_table[zone], cmd_no);
+          zone_touched = TRUE;
+
+          /* Remove dependent G/E and mobile/item T/V commands while their
+           * owner is still known; otherwise they slide behind whatever
+           * earlier mobile precedes this slot (even in another room) and
+           * survive remove_room_zone_commands() on zedit save. */
+          while (ZCMD(zone, cmd_no).command != 'S') {
+            char next_cmd = ZCMD(zone, cmd_no).command;
+
+            if (next_cmd == 'G' || next_cmd == 'E') {
+              delete_zone_command(&zone_table[zone], cmd_no);
+              dropped_obj = TRUE;
+            } else if ((next_cmd == 'T' || next_cmd == 'V') &&
+                       ((ZCMD(zone, cmd_no).arg1 == MOB_TRIGGER && !dropped_obj) ||
+                        (ZCMD(zone, cmd_no).arg1 == OBJ_TRIGGER && dropped_obj))) {
+              delete_zone_command(&zone_table[zone], cmd_no);
+            } else {
+              break;
+            }
+          }
+
+          /* The next surviving command has slid into this slot, so do not
+           * advance past it. */
+          cmd_no--;
         } else if (ZCMD(zone, cmd_no).arg1 > refpt) {
           ZCMD(zone, cmd_no).arg1--;
           zone_touched = TRUE;
         }
-        }
+      }
 
     if (zone_touched)
       add_to_save_list(zone_table[zone].number, SL_ZON);

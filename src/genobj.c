@@ -534,6 +534,12 @@ int delete_object(obj_rnum rnum)
       case 'P':
         if (ZCMD(zone, cmd_no).arg3 == rnum) {
           delete_zone_command(&zone_table[zone], cmd_no);
+          /* Drop object-targeted T/V that belonged to this removed load so
+           * they cannot move onto an earlier object. */
+          while ((ZCMD(zone, cmd_no).command == 'T' ||
+                  ZCMD(zone, cmd_no).command == 'V') &&
+                 ZCMD(zone, cmd_no).arg1 == OBJ_TRIGGER)
+            delete_zone_command(&zone_table[zone], cmd_no);
           zone_touched = TRUE;
           /* The next command has slid into this slot, so do not advance
            * past it -- and it is not the 'P' the fallthrough below expects,
@@ -550,6 +556,10 @@ int delete_object(obj_rnum rnum)
       case 'E':
         if (ZCMD(zone, cmd_no).arg1 == rnum) {
           delete_zone_command(&zone_table[zone], cmd_no);
+          while ((ZCMD(zone, cmd_no).command == 'T' ||
+                  ZCMD(zone, cmd_no).command == 'V') &&
+                 ZCMD(zone, cmd_no).arg1 == OBJ_TRIGGER)
+            delete_zone_command(&zone_table[zone], cmd_no);
           zone_touched = TRUE;
           cmd_no--;
         } else if (ZCMD(zone, cmd_no).arg1 > rnum) {
