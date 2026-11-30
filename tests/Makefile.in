@@ -215,10 +215,12 @@ test_world_editor_delete: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                           $(SRCDIR)/constants.c $(SRCDIR)/lists.c \
                           $(SRCDIR)/genolc.c $(SRCDIR)/genmob.c \
                           $(SRCDIR)/genobj.c $(SRCDIR)/genwld.c \
-                          $(SRCDIR)/genzon.c $(SRCDIR)/oasis.c \
-                          $(SRCDIR)/oasis_delete.c $(SRCDIR)/dg_handler.c \
-                          $(SRCDIR)/medit.c $(SRCDIR)/oedit.c \
-                          $(SRCDIR)/redit.c test_world_editor_delete.c
+                          $(SRCDIR)/genzon.c $(SRCDIR)/genshp.c \
+                          $(SRCDIR)/oasis.c $(SRCDIR)/oasis_delete.c \
+                          $(SRCDIR)/dg_handler.c $(SRCDIR)/medit.c \
+                          $(SRCDIR)/oedit.c $(SRCDIR)/redit.c \
+                          $(SRCDIR)/sedit.c $(SRCDIR)/zedit.c \
+                          test_world_editor_delete.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
 test_oasis_dig_buildwalk: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \

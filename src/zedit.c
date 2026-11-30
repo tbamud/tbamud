@@ -347,13 +347,33 @@ static void zedit_save_internally(struct descriptor_data *d)
       case 'O':
         objloaded = TRUE;
         break;
+      case '*':
+        /* Disabled placeholders stay in OLC_ZONE(d)->cmd so the OLC_VAL cursor
+         * never shifts, but drop them here instead of writing '*' back into
+         * zone_table: reset_zone() sets last_cmd = 0 on '*', which would skip
+         * every subsequent if_flag command until reboot.
+         *
+         * Removing a subordinate G/E/P does not remove the mob or container
+         * ahead of it, so surviving siblings keep their loader state.
+         * Removing M/O (or any other / boot-disabled '*') clears the matching
+         * state so orphaned G/E/P cannot latch onto an earlier mob or obj. */
+        if (MYCMD.orig_cmd == 'G' || MYCMD.orig_cmd == 'E' ||
+            MYCMD.orig_cmd == 'P')
+          ;
+        else if (MYCMD.orig_cmd == 'M')
+          mobloaded = FALSE;
+        else if (MYCMD.orig_cmd == 'O')
+          objloaded = FALSE;
+        else
+          mobloaded = objloaded = FALSE;
+        continue;
       default:
         mobloaded = objloaded = FALSE;
         break;
     }
     /* The insert position must count only the commands actually written:
-     * a skipped 'G'/'E'/'P' above leaves subcmd running ahead of the list,
-     * and add_cmd_to_list() silently discards anything past the end. */
+     * a skipped 'G'/'E'/'P' or '*' above leaves subcmd running ahead of the
+     * list, and add_cmd_to_list() silently discards anything past the end. */
     add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &MYCMD, pos++);
   }
 
@@ -940,6 +960,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
     if (toupper(*arg) == 'A') {
       if (OLC_CMD(d).command == 'N') {
         OLC_CMD(d).command = '*';
+        OLC_CMD(d).orig_cmd = '\0';
       }
       zedit_disp_menu(d);
       break;
@@ -957,6 +978,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
   case ZEDIT_COMMAND_TYPE:
     /* Parse the input for which type of command this is, and goto next quiz. */
     OLC_CMD(d).command = toupper(*arg);
+    OLC_CMD(d).orig_cmd = '\0';
     if (!OLC_CMD(d).command || (strchr("MOPEDGRTV", OLC_CMD(d).command) == NULL)) {
       write_to_output(d, "Invalid choice, try again : ");
     } else {

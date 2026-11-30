@@ -576,19 +576,15 @@ static void medit_renumber_open_editors(struct descriptor_data *d,
         GET_MOB_RNUM(OLC_MOB(dsc))--;
     } else if (STATE(dsc) == CON_SEDIT && OLC_SHOP(dsc)) {
       mob_rnum keeper = S_KEEPER(OLC_SHOP(dsc));
-      if (keeper == drnum)
+      if (keeper == drnum) {
         S_KEEPER(OLC_SHOP(dsc)) = NOBODY;
-      else if (keeper != NOBODY && keeper > drnum)
+        write_to_output(dsc, "\r\nMobile %d has been deleted and cleared as "
+                             "keeper of the shop you are editing.\r\n", dvnum);
+      } else if (keeper != NOBODY && keeper > drnum)
         S_KEEPER(OLC_SHOP(dsc))--;
     } else if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
       int dead = 0, on_it = FALSE;
-      int editing = (OLC_MODE(dsc) == ZEDIT_COMMAND_TYPE ||
-                     OLC_MODE(dsc) == ZEDIT_IF_FLAG ||
-                     OLC_MODE(dsc) == ZEDIT_ARG1 ||
-                     OLC_MODE(dsc) == ZEDIT_ARG2 ||
-                     OLC_MODE(dsc) == ZEDIT_ARG3 ||
-                     OLC_MODE(dsc) == ZEDIT_SARG1 ||
-                     OLC_MODE(dsc) == ZEDIT_SARG2);
+      int editing = zedit_is_editing_command(OLC_MODE(dsc));
 
       for (cmd_no = 0; OLC_ZONE(dsc)->cmd[cmd_no].command != 'S'; cmd_no++) {
         struct reset_com *cmd = &OLC_ZONE(dsc)->cmd[cmd_no];
@@ -599,7 +595,7 @@ static void medit_renumber_open_editors(struct descriptor_data *d,
         if (cmd->command == 'M' && arg1_ok &&
             cmd->arg1 >= 0 && cmd->arg1 != (int)NOBODY) {
           if (cmd->arg1 == (int)drnum) {
-            cmd->command = '*';
+            zedit_disable_command(cmd);
             dead++;
             if (on_cmd)
               on_it = TRUE;

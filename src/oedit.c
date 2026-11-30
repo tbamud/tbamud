@@ -729,25 +729,49 @@ static void oedit_renumber_open_editors(struct descriptor_data *d,
       continue;
 
     if (STATE(dsc) == CON_SEDIT && OLC_SHOP(dsc) && OLC_SHOP(dsc)->producing) {
+      int removed = 0;
+
       for (i = 0; S_PRODUCT(OLC_SHOP(dsc), i) != NOTHING; ) {
         if (S_PRODUCT(OLC_SHOP(dsc), i) == drnum) {
           for (k = i; S_PRODUCT(OLC_SHOP(dsc), k) != NOTHING; k++)
             S_PRODUCT(OLC_SHOP(dsc), k) = S_PRODUCT(OLC_SHOP(dsc), k + 1);
+          removed++;
         } else {
           if (S_PRODUCT(OLC_SHOP(dsc), i) > drnum)
             S_PRODUCT(OLC_SHOP(dsc), i)--;
           i++;
         }
       }
+
+      if (removed) {
+        /* Compaction shifts displayed row numbers in SEDIT_PRODUCTS_MENU /
+         * SEDIT_DELETE_PRODUCT.  Refresh the product list and cancel any
+         * pending row-number deletion so the builder cannot delete a shifted
+         * neighbor by mistake. */
+        if (OLC_MODE(dsc) == SEDIT_DELETE_PRODUCT ||
+            OLC_MODE(dsc) == SEDIT_PRODUCTS_MENU) {
+          int was_deleting = (OLC_MODE(dsc) == SEDIT_DELETE_PRODUCT);
+
+          if (dsc->character)
+            sedit_products_menu(dsc);
+          else
+            OLC_MODE(dsc) = SEDIT_PRODUCTS_MENU;
+
+          write_to_output(dsc, "\r\nObject %d has been deleted and removed "
+                               "from this shop's product list.%s\r\n"
+                               "Enter choice : ", dvnum,
+                          was_deleting
+                            ? " Your pending deletion was cancelled -- please "
+                              "choose again from the updated list."
+                            : "");
+        } else {
+          write_to_output(dsc, "\r\nObject %d has been deleted and removed "
+                               "from the shop you are editing.\r\n", dvnum);
+        }
+      }
     } else if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
       int dead = 0, on_it = FALSE;
-      int editing = (OLC_MODE(dsc) == ZEDIT_COMMAND_TYPE ||
-                     OLC_MODE(dsc) == ZEDIT_IF_FLAG ||
-                     OLC_MODE(dsc) == ZEDIT_ARG1 ||
-                     OLC_MODE(dsc) == ZEDIT_ARG2 ||
-                     OLC_MODE(dsc) == ZEDIT_ARG3 ||
-                     OLC_MODE(dsc) == ZEDIT_SARG1 ||
-                     OLC_MODE(dsc) == ZEDIT_SARG2);
+      int editing = zedit_is_editing_command(OLC_MODE(dsc));
 
       for (cmd_no = 0; OLC_ZONE(dsc)->cmd[cmd_no].command != 'S'; cmd_no++) {
         struct reset_com *cmd = &OLC_ZONE(dsc)->cmd[cmd_no];
@@ -759,7 +783,7 @@ static void oedit_renumber_open_editors(struct descriptor_data *d,
         case 'P':
           if ((arg1_ok && cmd->arg1 == (int)drnum) ||
               (!on_cmd && cmd->arg3 == (int)drnum)) {
-            cmd->command = '*';
+            zedit_disable_command(cmd);
             dead++;
             if (on_cmd)
               on_it = TRUE;
@@ -777,7 +801,7 @@ static void oedit_renumber_open_editors(struct descriptor_data *d,
         case 'E':
           if (arg1_ok && cmd->arg1 >= 0 && cmd->arg1 != (int)NOTHING) {
             if (cmd->arg1 == (int)drnum) {
-              cmd->command = '*';
+              zedit_disable_command(cmd);
               dead++;
               if (on_cmd)
                 on_it = TRUE;
@@ -788,7 +812,7 @@ static void oedit_renumber_open_editors(struct descriptor_data *d,
         case 'R':
           if (!on_cmd && cmd->arg2 >= 0 && cmd->arg2 != (int)NOTHING) {
             if (cmd->arg2 == (int)drnum) {
-              cmd->command = '*';
+              zedit_disable_command(cmd);
               dead++;
             } else if (cmd->arg2 > (int)drnum)
               cmd->arg2--;

@@ -23,7 +23,6 @@
 /* local functions */
 static void sedit_setup_new(struct descriptor_data *d);
 static int sedit_save_to_disk(int zone_num);
-static void sedit_products_menu(struct descriptor_data *d);
 static void sedit_compact_rooms_menu(struct descriptor_data *d);
 static void sedit_rooms_menu(struct descriptor_data *d);
 static void sedit_namelist_menu(struct descriptor_data *d);
@@ -264,7 +263,7 @@ void sedit_setup_existing(struct descriptor_data *d, int rshop_num)
 }
 
 /* Menu functions */
-static void sedit_products_menu(struct descriptor_data *d)
+void sedit_products_menu(struct descriptor_data *d)
 {
   struct shop_data *shop;
   int i;
