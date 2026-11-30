@@ -732,6 +732,7 @@ int new_command(struct zone_data *zone, int pos)
     return 0;
 
   /* Ok, let's add a new (blank) command. */
+  memset(&new_com, 0, sizeof(new_com));
   new_com.command = 'N';
   add_cmd_to_list(&zone->cmd, &new_com, pos);
   return 1;

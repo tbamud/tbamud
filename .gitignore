@@ -100,8 +100,17 @@ tests/test_utils
 tests/test_random
 tests/test_interpreter
 tests/test_class
+tests/test_flight
 tests/test_lists
+tests/test_handler
 tests/test_quest
+tests/test_exp_gain
+tests/test_shop
+tests/test_areas
+tests/test_mail
+tests/test_objsave
+tests/test_players
+tests/test_display
 tests/test_db
 tests/test-results/
 
@@ -109,3 +118,5 @@ tests/test-results/
 autom4te.cache/
 *~
 tests/test_genolc_savers
+tests/test_boards
+tests/test_redit_save_drafts

@@ -47,7 +47,11 @@ make test
 `make test` performs the following steps for each test binary:
 
 1. Compiles the test binary (if not already up to date).
-2. Runs the binary and captures stdout/stderr to `test-results/<name>.out`.
+2. Runs the binary from inside `test-results/` and captures stdout/stderr to
+   `test-results/<name>.out`.  From `tests/`, the game's `../log/` topic paths
+   would resolve to the real `log/` directory beside `lib/`, appending the
+   suites' deliberate SYSERRs, OLC messages, and test deaths to `log/errors`,
+   `log/olc`, and `log/rip`.
 3. Measures wall-clock elapsed time.
 4. Converts the Unity output to JUnit XML via `unity_to_junit.py`, writing
    `test-results/<name>.xml`.
@@ -66,6 +70,18 @@ To remove all test binaries and result files:
 ```sh
 cd tests
 make clean
+```
+
+With CMake, build from a top-level build directory and run CTest directly from it
+(CTest likewise runs each suite from an isolated working directory under the
+build tree so `../log/` cannot reach the game's `log/` directory):
+
+```sh
+mkdir -p build
+cd build
+cmake ..
+cmake --build .
+ctest --output-on-failure
 ```
 
 ## Test suites
@@ -125,7 +141,12 @@ void test_str_cmp_equal_strings(void)
          $(COMPILE) -o $@ $^ $(LIBS)
      ```
 
-3. Re-run `./configure` from the repository root to regenerate
+3. Register the same suite in `tests/CMakeLists.txt` with `add_mud_test(...)`
+   so CTest stays in sync with Make (place targets that require section
+   garbage collection inside the `GNU|Clang` block, and targets that rely on
+   POSIX-only APIs inside its `if(UNIX)` block).
+
+4. Re-run `./configure` from the repository root to regenerate
    `tests/Makefile` from the updated `tests/Makefile.in`.
 
 ### Stubs
