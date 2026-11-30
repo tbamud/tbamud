@@ -349,7 +349,7 @@ void redit_save_internally(struct descriptor_data *d)
     if (dsc == d)
       continue;
 
-    if (STATE(dsc) == CON_ZEDIT) {
+    if (STATE(dsc) == CON_ZEDIT && OLC(dsc) && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
       struct reset_com *command;
       for (command = OLC_ZONE(dsc)->cmd; command->command != 'S'; command++)
         switch (command->command) {
@@ -366,7 +366,7 @@ void redit_save_internally(struct descriptor_data *d)
               command->arg1++;
             break;
           }
-    } else if (STATE(dsc) == CON_REDIT) {
+    } else if (STATE(dsc) == CON_REDIT && OLC(dsc) && OLC_ROOM(dsc)) {
       for (j = 0; j < DIR_COUNT; j++) {
         struct room_direction_data *exit = OLC_ROOM(dsc)->dir_option[j];
         if (exit && exit->to_room != NOWHERE && exit->to_room >= room_num)
