@@ -1796,12 +1796,15 @@ int apply_happy_hour_exp_bonus(int gain)
 
 int calculate_exp_gain(const struct char_data *ch, int gain)
 {
+  if (!IS_NPC(ch) && (GET_LEVEL(ch) < 1 || GET_LEVEL(ch) >= LVL_IMMORT))
+    return 0;
+
   if (gain <= 0)
     return gain;
 
   gain = apply_happy_hour_exp_bonus(gain);
   if (!IS_NPC(ch))
-    gain = MIN(CONFIG_MAX_EXP_GAIN, gain);
+    gain = MIN(MAX(0, CONFIG_MAX_EXP_GAIN), gain);
 
   return gain;
 }

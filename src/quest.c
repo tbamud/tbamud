@@ -353,13 +353,13 @@ void generic_complete_quest(struct char_data *ch)
       }
     }
     if (QST_EXP(rnum)) {
-      int base_exp = (IS_HAPPYHOUR && IS_HAPPYEXP) ? MAX(QST_EXP(rnum), 0) : QST_EXP(rnum);
-      int award = calculate_exp_gain(ch, base_exp);
+      int award = calculate_exp_gain(ch, QST_EXP(rnum));
 
-      gain_exp(ch, IS_NPC(ch) ? award : base_exp);
-      send_to_char(ch,
-            "You have been awarded %d experience points for your service.\r\n",
-            award);
+      gain_exp(ch, IS_NPC(ch) ? award : QST_EXP(rnum));
+      if (award != 0)
+        send_to_char(ch,
+              "You have been awarded %d experience points for your service.\r\n",
+              award);
     }
     if (QST_OBJ(rnum) && QST_OBJ(rnum) != NOTHING) {
       if (real_object(QST_OBJ(rnum)) != NOTHING) {

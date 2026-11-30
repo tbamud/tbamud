@@ -1,7 +1,7 @@
 /* Regression tests for Happy Hour experience bonuses and caps across
  * apply_happy_hour_exp_bonus(), calculate_exp_gain(), gain_exp(),
- * gain_exp_regardless(), solo_gain(), perform_group_gain(), group_gain(),
- * and generic_complete_quest(). */
+ * solo_gain(), perform_group_gain(), group_gain(), and
+ * generic_complete_quest(). */
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -199,8 +199,28 @@ static void test_calculate_exp_gain_pc_vs_npc(void)
   TEST_ASSERT_EQUAL_INT(-50, calculate_exp_gain(&pc, -50));
 }
 
+static void test_calculate_exp_gain_ineligible_and_zero_cap(void)
+{
+  set_happy_hour(50, 10);
+
+  /* Immortals and level-0 players are ineligible in gain_exp(). */
+  GET_LEVEL(&pc) = LVL_IMMORT;
+  TEST_ASSERT_EQUAL_INT(0, calculate_exp_gain(&pc, 600));
+
+  GET_LEVEL(&pc) = 0;
+  TEST_ASSERT_EQUAL_INT(0, calculate_exp_gain(&pc, 600));
+
+  /* Zero or negative max_exp_gain caps positive mortal awards at 0. */
+  GET_LEVEL(&pc) = 10;
+  CONFIG_MAX_EXP_GAIN = 0;
+  TEST_ASSERT_EQUAL_INT(0, calculate_exp_gain(&pc, 600));
+
+  CONFIG_MAX_EXP_GAIN = -10;
+  TEST_ASSERT_EQUAL_INT(0, calculate_exp_gain(&pc, 600));
+}
+
 /* =========================================================
- * gain_exp / gain_exp_regardless
+ * gain_exp
  * ========================================================= */
 
 static void test_gain_exp_applies_bonus_once_and_caps_pc(void)
@@ -213,15 +233,6 @@ static void test_gain_exp_applies_bonus_once_and_caps_pc(void)
 
   gain_exp(&pc, 1000);
   TEST_ASSERT_EQUAL_INT(900 + 1200, GET_EXP(&pc));
-}
-
-static void test_gain_exp_regardless_does_not_amplify_negative_loss(void)
-{
-  set_happy_hour(100, 10);
-  GET_EXP(&pc) = 500;
-
-  gain_exp_regardless(&pc, -200);
-  TEST_ASSERT_EQUAL_INT(300, GET_EXP(&pc));
 }
 
 /* =========================================================
@@ -370,6 +381,65 @@ static void test_quest_reward_capped_during_and_outside_happy_hour(void)
   TEST_ASSERT_NOT_NULL(strstr(shown, "You have been awarded 1000 experience points for your service.\r\n"));
 }
 
+static void test_immortal_receives_no_exp_or_award_message(void)
+{
+  GET_LEVEL(&pc) = LVL_IMMORT;
+  set_happy_hour(50, 10);
+
+  perform_group_gain(&pc, 600, &victim);
+  TEST_ASSERT_EQUAL_INT(0, GET_EXP(&pc));
+  TEST_ASSERT_EQUAL_STRING("", shown);
+
+  solo_gain(&pc, &victim);
+  TEST_ASSERT_EQUAL_INT(0, GET_EXP(&pc));
+  TEST_ASSERT_EQUAL_STRING("", shown);
+
+  test_quest.exp_reward = 600;
+  GET_QUEST(&pc) = test_quest.vnum;
+  GET_QUEST_COUNTER(&pc) = 1;
+  generic_complete_quest(&pc);
+  TEST_ASSERT_EQUAL_INT(0, GET_EXP(&pc));
+  TEST_ASSERT_NULL(strstr(shown, "experience"));
+}
+
+static void test_zero_max_exp_gain_suppresses_exp_messages_and_one_point_uses_singular(void)
+{
+  /* max_exp_gain = 0 credits 0 XP and must not emit the one-point message. */
+  CONFIG_MAX_EXP_GAIN = 0;
+  set_happy_hour(50, 10);
+
+  solo_gain(&pc, &victim);
+  TEST_ASSERT_EQUAL_INT(0, GET_EXP(&pc));
+  TEST_ASSERT_EQUAL_STRING("", shown);
+
+  perform_group_gain(&pc, 600, &victim);
+  TEST_ASSERT_EQUAL_INT(0, GET_EXP(&pc));
+  TEST_ASSERT_EQUAL_STRING("", shown);
+
+  test_quest.exp_reward = 600;
+  GET_QUEST(&pc) = test_quest.vnum;
+  GET_QUEST_COUNTER(&pc) = 1;
+  generic_complete_quest(&pc);
+  TEST_ASSERT_EQUAL_INT(0, GET_EXP(&pc));
+  TEST_ASSERT_NULL(strstr(shown, "experience"));
+
+  /* Singular combat messages are preserved when award == 1. */
+  shown[0] = '\0';
+  CONFIG_MAX_EXP_GAIN = 1;
+  set_happy_hour(0, 0);
+
+  solo_gain(&pc, &victim);
+  TEST_ASSERT_EQUAL_INT(1, GET_EXP(&pc));
+  TEST_ASSERT_EQUAL_STRING("You receive one lousy experience point.\r\n", shown);
+
+  shown[0] = '\0';
+  perform_group_gain(&pc, 1, &victim);
+  TEST_ASSERT_EQUAL_INT(2, GET_EXP(&pc));
+  TEST_ASSERT_EQUAL_STRING(
+      "You receive your share of experience -- one measly little point!\r\n",
+      shown);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -377,8 +447,8 @@ int main(void)
   RUN_TEST(test_apply_happy_hour_exp_bonus_inactive);
   RUN_TEST(test_apply_happy_hour_exp_bonus_active_exact_and_bounds);
   RUN_TEST(test_calculate_exp_gain_pc_vs_npc);
+  RUN_TEST(test_calculate_exp_gain_ineligible_and_zero_cap);
   RUN_TEST(test_gain_exp_applies_bonus_once_and_caps_pc);
-  RUN_TEST(test_gain_exp_regardless_does_not_amplify_negative_loss);
   RUN_TEST(test_solo_gain_pc_happy_hour_applied_once);
   RUN_TEST(test_solo_gain_pc_capped_with_and_without_happy_hour);
   RUN_TEST(test_solo_gain_npc_happy_hour_applied_once_uncapped);
@@ -387,6 +457,8 @@ int main(void)
   RUN_TEST(test_group_gain_awards_each_member_once);
   RUN_TEST(test_quest_reward_happy_hour_applied_once);
   RUN_TEST(test_quest_reward_capped_during_and_outside_happy_hour);
+  RUN_TEST(test_immortal_receives_no_exp_or_award_message);
+  RUN_TEST(test_zero_max_exp_gain_suppresses_exp_messages_and_one_point_uses_singular);
 
   return UNITY_END();
 }

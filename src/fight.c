@@ -367,14 +367,15 @@ void die(struct char_data *ch, struct char_data *killer)
 static void perform_group_gain(struct char_data *ch, int base,
 			     struct char_data *victim)
 {
-  int share, award;
+  int cap, share, award;
 
-  share = MIN(CONFIG_MAX_EXP_GAIN, MAX(1, base));
-  award = MIN(CONFIG_MAX_EXP_GAIN, calculate_exp_gain(ch, share));
+  cap = MAX(0, CONFIG_MAX_EXP_GAIN);
+  share = MIN(cap, MAX(1, base));
+  award = MIN(cap, calculate_exp_gain(ch, share));
 
   if (award > 1)
     send_to_char(ch, "You receive your share of experience -- %d points.\r\n", award);
-  else
+  else if (award == 1)
     send_to_char(ch, "You receive your share of experience -- one measly little point!\r\n");
 
   /* gain_exp applies the bonus and cap for player characters. */
@@ -426,7 +427,7 @@ static void solo_gain(struct char_data *ch, struct char_data *victim)
 
   if (award > 1)
     send_to_char(ch, "You receive %d experience points.\r\n", award);
-  else
+  else if (award == 1)
     send_to_char(ch, "You receive one lousy experience point.\r\n");
 
   gain_exp(ch, IS_NPC(ch) ? award : exp);
