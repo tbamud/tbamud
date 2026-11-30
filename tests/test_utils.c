@@ -527,6 +527,14 @@ void test_bitarray_last_flag_of_each_field(void)
         TEST_ASSERT_FALSE(IS_SET_AR(flags, bit - 1));
         if (bit + 1 < 128)
             TEST_ASSERT_FALSE(IS_SET_AR(flags, bit + 1));
+        SET_BIT_AR(flags, bit - 1);
+        REMOVE_BIT_AR(flags, bit);
+        TEST_ASSERT_FALSE(IS_SET_AR(flags, bit));
+        TEST_ASSERT_TRUE(IS_SET_AR(flags, bit - 1));
+        SET_BIT_AR(flags, bit);
+        REMOVE_BIT_AR(flags, bit - 1);
+        TEST_ASSERT_TRUE(IS_SET_AR(flags, bit));
+        TEST_ASSERT_FALSE(IS_SET_AR(flags, bit - 1));
         REMOVE_BIT_AR(flags, bit);
         TEST_ASSERT_EQUAL_INT(0, flags[Q_FIELD(bit)]);
         TOGGLE_BIT_AR(flags, bit);

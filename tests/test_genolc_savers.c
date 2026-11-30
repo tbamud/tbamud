@@ -226,6 +226,12 @@ static void test_sprintascii_writes_the_last_flag(void)
     SET_BIT_AR(field, 31);
     sprintascii(out, field[0]);
     TEST_ASSERT_EQUAL_STRING("F", out);
+#if ULONG_MAX > 0xffffffffUL
+    /* With a signed (1 << 31), sign-extension into a 64-bit bitvector_t
+     * causes bit 32 to match bit 31 and spuriously emit 'F'. */
+    sprintascii(out, (bitvector_t)1 << 32);
+    TEST_ASSERT_EQUAL_STRING("0", out);
+#endif
     sprintascii(out, 0);
     TEST_ASSERT_EQUAL_STRING("0", out);
 }
