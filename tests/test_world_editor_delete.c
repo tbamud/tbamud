@@ -859,14 +859,15 @@ static void test_redit_delete_updates_other_open_redit_and_zedit(void)
   CREATE(OLC_ROOM(dr)->dir_option[SOUTH], struct room_direction_data, 1);
   OLC_ROOM(dr)->dir_option[SOUTH]->to_room = NOWHERE;
 
+  /* zedit opened on surviving room 3002 holds M/O/D/R/T/V commands for r3002. */
   memset(cmds1, 0, sizeof(cmds1));
-  cmds1[0].command = 'M'; cmds1[0].arg3 = r3000;
+  cmds1[0].command = 'M'; cmds1[0].arg3 = r3002;
   cmds1[1].command = 'O'; cmds1[1].arg3 = r3002;
   cmds1[2].command = 'D'; cmds1[2].arg1 = r3002; cmds1[2].arg2 = SOUTH;
-  cmds1[3].command = 'R'; cmds1[3].arg1 = r3000;
+  cmds1[3].command = 'R'; cmds1[3].arg1 = r3002;
   cmds1[4].command = 'T'; cmds1[4].arg3 = r3002;
-  cmds1[5].command = 'V'; cmds1[5].arg3 = r3000;
-  open_zedit(dz1, 3001, cmds1, 6);
+  cmds1[5].command = 'V'; cmds1[5].arg3 = r3002;
+  open_zedit(dz1, 3002, cmds1, 6);
 
   /* Mid-edit 'D' on surviving higher room 3002 shifts arg1 cleanly. */
   memset(cmds2, 0, sizeof(cmds2));
@@ -899,17 +900,20 @@ static void test_redit_delete_updates_other_open_redit_and_zedit(void)
   feed_redit(dr, "z");
   TEST_ASSERT_NOT_NULL(strstr(out_buf, "3002"));
 
-  /* Open zedit commands referencing deleted room are disabled, higher ones shift. */
-  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[0].command);
+  /* Open zedit commands on surviving room 3002 all shift down; door dir untouched. */
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz1)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[0].arg3);
   TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(dz1)->cmd[1].command);
   TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[1].arg3);
   TEST_ASSERT_EQUAL_CHAR('D', OLC_ZONE(dz1)->cmd[2].command);
   TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[2].arg1);
   TEST_ASSERT_EQUAL_INT(SOUTH, OLC_ZONE(dz1)->cmd[2].arg2);
-  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('R', OLC_ZONE(dz1)->cmd[3].command);
+  TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[3].arg1);
   TEST_ASSERT_EQUAL_CHAR('T', OLC_ZONE(dz1)->cmd[4].command);
   TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[4].arg3);
-  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz1)->cmd[5].command);
+  TEST_ASSERT_EQUAL_CHAR('V', OLC_ZONE(dz1)->cmd[5].command);
+  TEST_ASSERT_EQUAL_INT((int)real_room(3002), OLC_ZONE(dz1)->cmd[5].arg3);
 
   /* Mid-edit sessions on surviving room 3002 keep their mode with shifted rnums. */
   TEST_ASSERT_EQUAL_CHAR('D', OLC_ZONE(dz2)->cmd[0].command);

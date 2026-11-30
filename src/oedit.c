@@ -758,8 +758,7 @@ static void oedit_renumber_open_editors(struct descriptor_data *d,
             OLC_MODE(dsc) = SEDIT_PRODUCTS_MENU;
 
           write_to_output(dsc, "\r\nObject %d has been deleted and removed "
-                               "from this shop's product list.%s\r\n"
-                               "Enter choice : ", dvnum,
+                               "from this shop's product list.%s\r\n", dvnum,
                           was_deleting
                             ? " Your pending deletion was cancelled -- please "
                               "choose again from the updated list."
