@@ -352,11 +352,11 @@ void generic_complete_quest(struct char_data *ch)
               QST_GOLD(rnum));
       }
     }
-    if (QST_EXP(rnum)) {
+    if (QST_EXP(rnum) > 0) {
       int award = calculate_exp_gain(ch, QST_EXP(rnum));
 
       gain_exp(ch, IS_NPC(ch) ? award : QST_EXP(rnum));
-      if (award != 0)
+      if (award > 0)
         send_to_char(ch,
               "You have been awarded %d experience points for your service.\r\n",
               award);

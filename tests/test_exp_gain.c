@@ -440,6 +440,30 @@ static void test_zero_max_exp_gain_suppresses_exp_messages_and_one_point_uses_si
       shown);
 }
 
+static void test_negative_quest_exp_is_ignored_during_and_outside_happy_hour(void)
+{
+  /* A malformed negative QST_EXP must not drain existing XP or report a
+   * negative award, whether or not Happy Hour is active. */
+  GET_EXP(&pc) = 40;
+  test_quest.exp_reward = -100;
+  GET_QUEST(&pc) = test_quest.vnum;
+  GET_QUEST_COUNTER(&pc) = 1;
+  set_happy_hour(50, 10);
+
+  generic_complete_quest(&pc);
+  TEST_ASSERT_EQUAL_INT(40, GET_EXP(&pc));
+  TEST_ASSERT_NULL(strstr(shown, "experience"));
+
+  shown[0] = '\0';
+  GET_QUEST(&pc) = test_quest.vnum;
+  GET_QUEST_COUNTER(&pc) = 1;
+  set_happy_hour(0, 0);
+
+  generic_complete_quest(&pc);
+  TEST_ASSERT_EQUAL_INT(40, GET_EXP(&pc));
+  TEST_ASSERT_NULL(strstr(shown, "experience"));
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -459,6 +483,7 @@ int main(void)
   RUN_TEST(test_quest_reward_capped_during_and_outside_happy_hour);
   RUN_TEST(test_immortal_receives_no_exp_or_award_message);
   RUN_TEST(test_zero_max_exp_gain_suppresses_exp_messages_and_one_point_uses_singular);
+  RUN_TEST(test_negative_quest_exp_is_ignored_during_and_outside_happy_hour);
 
   return UNITY_END();
 }
