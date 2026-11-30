@@ -71,6 +71,16 @@ cd tests
 make clean
 ```
 
+With CMake, build from a top-level build directory and run CTest directly from it:
+
+```sh
+mkdir -p build
+cd build
+cmake ..
+cmake --build .
+ctest --output-on-failure
+```
+
 ## Test suites
 
 | Binary | Source under test | Test file |
@@ -127,7 +137,12 @@ void test_str_cmp_equal_strings(void)
          $(COMPILE) -o $@ $^ $(LIBS)
      ```
 
-3. Re-run `./configure` from the repository root to regenerate
+3. Register the same suite in `tests/CMakeLists.txt` with `add_mud_test(...)`
+   so CTest stays in sync with Make (place targets that require section
+   garbage collection inside the `GNU|Clang` block, and targets that rely on
+   POSIX-only APIs inside its `if(UNIX)` block).
+
+4. Re-run `./configure` from the repository root to regenerate
    `tests/Makefile` from the updated `tests/Makefile.in`.
 
 ### Stubs
