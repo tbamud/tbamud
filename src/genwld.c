@@ -224,11 +224,12 @@ int delete_room(room_rnum rnum)
   }
 
   /* Change any exit going to this room to go the void. Also fix all the exits 
-   * pointing to rooms above this. */
+   * pointing to rooms above this, across all NUM_OF_DIRS slots so diagonal
+   * exits stay consistent even when diagonals are temporarily disabled. */
   i = top_of_world + 1;
   do {
     i--;
-    for (j = 0; j < DIR_COUNT; j++) {
+    for (j = 0; j < NUM_OF_DIRS; j++) {
       if (W_EXIT(i, j) == NULL)
         continue;
       else if (W_EXIT(i, j)->to_room > rnum)

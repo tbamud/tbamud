@@ -753,6 +753,48 @@ static void test_add_mobile_existing_fixes_nobody_rnum_before_string_check(void)
   free_mobile_strings(&draft);
 }
 
+/* 10. delete_room: diagonal exits are updated and cleared when diagonals are disabled */
+static void test_delete_room_updates_diagonal_exits_when_diagonals_disabled(void)
+{
+  struct room_direction_data *ne_exit, *nw_exit, *se_exit, *sw_exit;
+
+  /* Room 3000 (rnum 1) has diagonal exits targeting room 3002 (rnum 3),
+   * room 3001 (rnum 2, bare and described), and NOWHERE. */
+  CREATE(ne_exit, struct room_direction_data, 1);
+  ne_exit->to_room = real_room(3002);
+  ne_exit->key = NOTHING;
+  world[1].dir_option[NORTHEAST] = ne_exit;
+
+  CREATE(nw_exit, struct room_direction_data, 1);
+  nw_exit->to_room = real_room(3001);
+  nw_exit->key = NOTHING;
+  world[1].dir_option[NORTHWEST] = nw_exit;
+
+  CREATE(se_exit, struct room_direction_data, 1);
+  se_exit->to_room = real_room(3001);
+  se_exit->key = NOTHING;
+  se_exit->general_description = strdup("A rocky ledge.\r\n");
+  world[1].dir_option[SOUTHEAST] = se_exit;
+
+  CREATE(sw_exit, struct room_direction_data, 1);
+  sw_exit->to_room = NOWHERE;
+  sw_exit->key = NOTHING;
+  sw_exit->general_description = strdup("An unfinished tunnel.\r\n");
+  world[1].dir_option[SOUTHWEST] = sw_exit;
+
+  CONFIG_DIAGONAL_DIRS = FALSE;
+  TEST_ASSERT_TRUE(delete_room(real_room(3001)));
+
+  TEST_ASSERT_EQUAL_UINT16(2, real_room(3002));
+  TEST_ASSERT_NOT_NULL(world[1].dir_option[NORTHEAST]);
+  TEST_ASSERT_EQUAL_UINT16(2, world[1].dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_NULL(world[1].dir_option[NORTHWEST]);
+  TEST_ASSERT_NOT_NULL(world[1].dir_option[SOUTHEAST]);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[1].dir_option[SOUTHEAST]->to_room);
+  TEST_ASSERT_NOT_NULL(world[1].dir_option[SOUTHWEST]);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[1].dir_option[SOUTHWEST]->to_room);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -765,5 +807,6 @@ int main(void)
   RUN_TEST(test_medit_copy_onto_existing_preserves_target_rnum_and_vnum);
   RUN_TEST(test_medit_copy_onto_new_mobile_keeps_nobody_rnum);
   RUN_TEST(test_add_mobile_existing_fixes_nobody_rnum_before_string_check);
+  RUN_TEST(test_delete_room_updates_diagonal_exits_when_diagonals_disabled);
   return UNITY_END();
 }
