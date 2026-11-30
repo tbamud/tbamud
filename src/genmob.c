@@ -205,7 +205,9 @@ int delete_mobile(mob_rnum refpt)
     for (cmd_no = 0; ZCMD(zone, cmd_no).command != 'S'; cmd_no++)
       if (ZCMD(zone, cmd_no).command == 'M') {
         if (ZCMD(zone, cmd_no).arg1 == refpt) {
-          int dropped_obj = FALSE;
+          int scan = cmd_no;
+          int tmob_owner = TRUE;
+          int tobj_owner = FALSE;
 
           delete_zone_command(&zone_table[zone], cmd_no);
           zone_touched = TRUE;
@@ -213,25 +215,41 @@ int delete_mobile(mob_rnum refpt)
           /* Remove dependent G/E and mobile/item T/V commands while their
            * owner is still known; otherwise they slide behind whatever
            * earlier mobile precedes this slot (even in another room) and
-           * survive remove_room_zone_commands() on zedit save. */
-          while (ZCMD(zone, cmd_no).command != 'S') {
-            char next_cmd = ZCMD(zone, cmd_no).command;
+           * survive remove_room_zone_commands() on zedit save.
+           *
+           * Mirror reset_zone()'s three registers: mob stays on the deleted
+           * mobile across intervening O/P/D/R/T/V/'*' until the next M, so
+           * keep scanning past surviving ground loads (e.g. stock zone 292)
+           * to remove any G/E that still targeted this mobile.  tmob clears
+           * on O/P/G/E/D/R; tobj belongs to us only right after a deleted
+           * G/E and clears on surviving O/P/D/R.  T/V and '*' leave all
+           * three registers unchanged. */
+          while (ZCMD(zone, scan).command != 'S') {
+            char next_cmd = ZCMD(zone, scan).command;
 
-            if (next_cmd == 'G' || next_cmd == 'E') {
-              delete_zone_command(&zone_table[zone], cmd_no);
-              dropped_obj = TRUE;
-            } else if ((next_cmd == 'T' || next_cmd == 'V') &&
-                       ((ZCMD(zone, cmd_no).arg1 == MOB_TRIGGER && !dropped_obj) ||
-                        (ZCMD(zone, cmd_no).arg1 == OBJ_TRIGGER && dropped_obj))) {
-              delete_zone_command(&zone_table[zone], cmd_no);
-            } else {
+            if (next_cmd == 'M') {
               break;
+            } else if (next_cmd == 'G' || next_cmd == 'E') {
+              delete_zone_command(&zone_table[zone], scan);
+              tmob_owner = FALSE;
+              tobj_owner = TRUE;
+            } else if ((next_cmd == 'T' || next_cmd == 'V') &&
+                       ((ZCMD(zone, scan).arg1 == MOB_TRIGGER && tmob_owner) ||
+                        (ZCMD(zone, scan).arg1 == OBJ_TRIGGER && tobj_owner))) {
+              delete_zone_command(&zone_table[zone], scan);
+            } else if (next_cmd == 'O' || next_cmd == 'P' ||
+                       next_cmd == 'D' || next_cmd == 'R') {
+              tmob_owner = FALSE;
+              tobj_owner = FALSE;
+              scan++;
+            } else {
+              scan++;
             }
           }
 
-          /* The next surviving command has slid into this slot, so do not
-           * advance past it. */
-          cmd_no--;
+          /* Nothing between cmd_no and scan is an 'M', so resume at scan on
+           * the next iteration of the outer loop. */
+          cmd_no = scan - 1;
         } else if (ZCMD(zone, cmd_no).arg1 > refpt) {
           ZCMD(zone, cmd_no).arg1--;
           zone_touched = TRUE;

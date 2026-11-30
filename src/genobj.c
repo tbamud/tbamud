@@ -429,6 +429,30 @@ int copy_object_main(struct obj_data *to, struct obj_data *from, int free_object
   return TRUE;
 }
 
+/* Remove OBJ_TRIGGER T/V commands that belonged to the object load just
+ * deleted at pos, scanning past non-OBJ_TRIGGER T/V (such as WLD_TRIGGER)
+ * and '*' placeholders until a command changes or clears reset_zone()'s
+ * tobj register. */
+static void delete_dependent_obj_triggers(struct zone_data *zone, int pos)
+{
+  int scan = pos;
+
+  while (zone->cmd[scan].command != 'S') {
+    char cmd = zone->cmd[scan].command;
+
+    if (cmd == 'T' || cmd == 'V') {
+      if (zone->cmd[scan].arg1 == OBJ_TRIGGER)
+        delete_zone_command(zone, scan);
+      else
+        scan++;
+    } else if (cmd == '*') {
+      scan++;
+    } else {
+      break;
+    }
+  }
+}
+
 int delete_object(obj_rnum rnum)
 {
   obj_rnum i;
@@ -536,10 +560,7 @@ int delete_object(obj_rnum rnum)
           delete_zone_command(&zone_table[zone], cmd_no);
           /* Drop object-targeted T/V that belonged to this removed load so
            * they cannot move onto an earlier object. */
-          while ((ZCMD(zone, cmd_no).command == 'T' ||
-                  ZCMD(zone, cmd_no).command == 'V') &&
-                 ZCMD(zone, cmd_no).arg1 == OBJ_TRIGGER)
-            delete_zone_command(&zone_table[zone], cmd_no);
+          delete_dependent_obj_triggers(&zone_table[zone], cmd_no);
           zone_touched = TRUE;
           /* The next command has slid into this slot, so do not advance
            * past it -- and it is not the 'P' the fallthrough below expects,
@@ -556,10 +577,7 @@ int delete_object(obj_rnum rnum)
       case 'E':
         if (ZCMD(zone, cmd_no).arg1 == rnum) {
           delete_zone_command(&zone_table[zone], cmd_no);
-          while ((ZCMD(zone, cmd_no).command == 'T' ||
-                  ZCMD(zone, cmd_no).command == 'V') &&
-                 ZCMD(zone, cmd_no).arg1 == OBJ_TRIGGER)
-            delete_zone_command(&zone_table[zone], cmd_no);
+          delete_dependent_obj_triggers(&zone_table[zone], cmd_no);
           zone_touched = TRUE;
           cmd_no--;
         } else if (ZCMD(zone, cmd_no).arg1 > rnum) {

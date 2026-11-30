@@ -302,31 +302,6 @@ static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum 
                               "written; see the syslog.\r\n");
 }
 
-/* Return TRUE if any of the first count saved commands in cmds loaded object
- * obj_rnum (via O, G, E, or P), so a subsequent P targeting arg3 == obj_rnum
- * still has its named container in this room even after an unrelated O was
- * deleted. */
-static int zedit_room_loads_object(const struct reset_com *cmds, int count,
-                                   int obj_rnum)
-{
-  int i;
-
-  for (i = 0; i < count; i++) {
-    switch (cmds[i].command) {
-    case 'O':
-    case 'G':
-    case 'E':
-    case 'P':
-      if (cmds[i].arg1 == obj_rnum)
-        return TRUE;
-      break;
-    default:
-      break;
-    }
-  }
-  return FALSE;
-}
-
 /* Save all the information in the player's temporary buffer back into
  * the current zone table. */
 static void zedit_save_internally(struct descriptor_data *d)
@@ -364,41 +339,37 @@ static void zedit_save_internally(struct descriptor_data *d)
           break;
         }
         write_to_output(d, "Equip/Give command not saved since no mob was loaded first.\r\n");
+        tmob_valid = FALSE;
+        tobj_valid = FALSE;
         continue;
       case 'P':
-        /* P explicitly names its container in arg3 (reset_zone looks it up
-         * via get_obj_num(arg3)).  Keep P when either an O is still active or
-         * an earlier surviving command in this room already loaded arg3, so
-         * deleting an unrelated O does not drop a valid P. */
-        if (objloaded ||
-            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3)) {
+        if (objloaded) {
           tmob_valid = FALSE;
           tobj_valid = TRUE;
           break;
         }
         write_to_output(d, "Put command not saved since another object was not loaded first.\r\n");
+        tmob_valid = FALSE;
+        tobj_valid = FALSE;
         continue;
       case 'T':
       case 'V':
         /* Mobile- and object-targeted T/V attach to reset_zone()'s tmob/tobj.
          * If the load that supplied that target was deleted, drop the T/V so
-         * it cannot silently move onto an earlier mobile or object. */
+         * it cannot silently move onto an earlier mobile or object.
+         * Room-targeted T/V (WLD_TRIGGER) leave reset_zone()'s mob, tmob, and
+         * tobj untouched, so preserve loader/target state across them. */
         if (MYCMD.arg1 == MOB_TRIGGER) {
           if (!tmob_valid) {
             write_to_output(d, "Mobile trigger/variable command not saved since no mob was loaded first.\r\n");
             continue;
           }
-          break;
-        }
-        if (MYCMD.arg1 == OBJ_TRIGGER) {
+        } else if (MYCMD.arg1 == OBJ_TRIGGER) {
           if (!tobj_valid) {
             write_to_output(d, "Object trigger/variable command not saved since no object was loaded first.\r\n");
             continue;
           }
-          break;
         }
-        mobloaded = objloaded = FALSE;
-        tmob_valid = tobj_valid = FALSE;
         break;
       /* Pass cases. */
       case 'M':
@@ -417,26 +388,23 @@ static void zedit_save_internally(struct descriptor_data *d)
          * zone_table: reset_zone() sets last_cmd = 0 on '*', which would skip
          * every subsequent if_flag command until reboot.
          *
-         * Removing a subordinate G/E/P does not remove the mob or container
-         * ahead of it, so surviving siblings keep their loader state, while
-         * tmob_valid/tobj_valid clear so a following T/V targeting the removed
-         * item cannot attach to an earlier mob or object.  Removing M/O (or
-         * any other / boot-disabled '*') clears the matching state so orphaned
-         * G/E/P/T/V cannot latch onto an earlier mob or object. */
+         * Removing G/E/P/O does not remove an earlier mob or named container
+         * (any P whose own container arg3 was deleted is already disabled by
+         * oedit_renumber_open_editors()), so keep mobloaded/objloaded for
+         * surviving siblings while clearing tmob_valid/tobj_valid so a
+         * following T/V cannot attach to an earlier mob or object.  Removing M
+         * clears mobloaded and target state so orphaned G/E/T/V cannot latch
+         * onto an earlier mob. */
         if (MYCMD.orig_cmd == 'G' || MYCMD.orig_cmd == 'E' ||
-            MYCMD.orig_cmd == 'P') {
+            MYCMD.orig_cmd == 'P' || MYCMD.orig_cmd == 'O') {
           tmob_valid = FALSE;
           tobj_valid = FALSE;
         } else if (MYCMD.orig_cmd == 'M') {
           mobloaded = FALSE;
           tmob_valid = FALSE;
           tobj_valid = FALSE;
-        } else if (MYCMD.orig_cmd == 'O') {
-          objloaded = FALSE;
-          tmob_valid = FALSE;
-          tobj_valid = FALSE;
         } else if (MYCMD.orig_cmd == 'T' || MYCMD.orig_cmd == 'V') {
-          mobloaded = objloaded = FALSE;
+          /* Removing a T/V leaves the preceding active mob/object intact. */
         } else {
           mobloaded = objloaded = FALSE;
           tmob_valid = tobj_valid = FALSE;
@@ -1058,6 +1026,10 @@ void zedit_parse(struct descriptor_data *d, char *arg)
     if (!OLC_CMD(d).command || (strchr("MOPEDGRTV", OLC_CMD(d).command) == NULL)) {
       write_to_output(d, "Invalid choice, try again : ");
     } else {
+      free(OLC_CMD(d).sarg1);
+      OLC_CMD(d).sarg1 = NULL;
+      free(OLC_CMD(d).sarg2);
+      OLC_CMD(d).sarg2 = NULL;
       if (OLC_VAL(d)) {	/* If there was a previous command. */
         if (OLC_CMD(d).command == 'T' || OLC_CMD(d).command == 'V') {
           OLC_CMD(d).if_flag = 1;
@@ -1255,6 +1227,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 /*-------------------------------------------------------------------*/
   case ZEDIT_SARG1:
     if (strlen(arg)) {
+      free(OLC_CMD(d).sarg1);
       OLC_CMD(d).sarg1 = strdup(arg);
       OLC_MODE(d) = ZEDIT_SARG2;
       write_to_output(d, "Enter the global value : ");
@@ -1265,6 +1238,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 /*-------------------------------------------------------------------*/
   case ZEDIT_SARG2:
     if (strlen(arg)) {
+      free(OLC_CMD(d).sarg2);
       OLC_CMD(d).sarg2 = strdup(arg);
       zedit_disp_menu(d);
     } else
