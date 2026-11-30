@@ -245,6 +245,23 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_display APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
 
+    # test_exp_gain.c includes fight.c to reach solo_gain/perform_group_gain/group_gain,
+    # with section GC to drop unrelated combat, limits, and quest code.
+    add_mud_test(test_exp_gain
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/limits.c
+        ${MUD_SRCDIR}/quest.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_exp_gain.c
+    )
+    target_compile_options(test_exp_gain PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_exp_gain APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_exp_gain APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+
     add_executable(test_editor_lifecycle
         ${UNITY_SRC}
         ${STUBS_SRC}
