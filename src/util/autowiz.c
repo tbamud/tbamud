@@ -70,7 +70,8 @@ void read_file(void)
   bitvector_t asciiflag_conv(char *flag);
 
   FILE *fl;
-  int recs, i, last = 0, level = 0, flags = 0;
+  int recs, i, last = 0, level = 0;
+  bitvector_t flags = 0;
   char index_name[40], line[256], bits[WORLD_FLAG_FIELD + 1];
   char name[PLR_INDEX_NAME_FIELD + 1];
   long id = 0;
@@ -298,19 +299,32 @@ int get_line(FILE * fl, char *buf, size_t bufsize)
   return (lines);
 }
 
+#define FLAG_FIELD_BITS 32
+
 bitvector_t asciiflag_conv(char *flag)
 {
   bitvector_t flags = 0;
-  int is_number = 1;
-  register char *p;
+  int is_number = 1, bit;
+  char *p;
 
   for (p = flag; *p; p++) {
-    if (islower(*p))
-      flags |= 1 << (*p - 'a');
-    else if (isupper(*p))
-     flags |= 1 << (26 + (*p - 'A'));
+    unsigned char ch = (unsigned char)*p;
 
-    if (!isdigit(*p))
+    if (islower(ch))
+      bit = *p - 'a';
+    else if (isupper(ch))
+      bit = 26 + (*p - 'A');
+    else
+      bit = -1;
+
+    if (bit >= FLAG_FIELD_BITS)
+      fprintf(stderr, "Flag letter '%c' in \"%s\" would be bit %d, past the %d a flag field holds; ignoring it.\n",
+              *p, flag, bit, FLAG_FIELD_BITS);
+    else if (bit >= 0)
+      flags |= (bitvector_t)1 << bit;
+
+    /* Allow the first character to be a minus sign */
+    if (!isdigit(ch) && (*p != '-' || p != flag))
       is_number = 0;
   }
 
