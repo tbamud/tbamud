@@ -517,6 +517,46 @@ static void test_buildwalk_refuses_when_current_room_open_in_redit(void)
   TEST_ASSERT_NULL(world[real_room(3000)].dir_option[NORTH]);
 }
 
+/* 8. lock messages respect PERS() visibility when editor is wizinvis above builder */
+static void test_lock_messages_hide_invisible_editor_name(void)
+{
+  struct descriptor_data *da = make_builder("SecretImm", 3000);
+  struct descriptor_data *db = make_builder("BuilderB", 3000);
+
+  da->character->player.level = LVL_IMPL;
+  GET_INVIS_LEV(da->character) = LVL_IMPL;
+  db->character->player.level = LVL_BUILDER;
+  SET_BIT_AR(PRF_FLAGS(db->character), PRF_BUILDWALK);
+
+  /* Target room lock in do_dig() */
+  open_redit(da, 3050);
+  clear_output();
+  run_dig(db->character, "north 3050");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "currently being edited by an immortal"));
+  TEST_ASSERT_NULL(strstr(out_buf, "SecretImm"));
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, real_room(3050));
+  TEST_ASSERT_NULL(world[real_room(3000)].dir_option[NORTH]);
+
+  /* Source room lock in do_dig() and buildwalk() */
+  cleanup_olc(da, CLEANUP_ALL);
+  STATE(da) = CON_PLAYING;
+  open_redit(da, 3000);
+
+  clear_output();
+  run_dig(db->character, "north 3050");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "currently being edited by an immortal"));
+  TEST_ASSERT_NULL(strstr(out_buf, "SecretImm"));
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, real_room(3050));
+  TEST_ASSERT_NULL(world[real_room(3000)].dir_option[NORTH]);
+
+  clear_output();
+  TEST_ASSERT_EQUAL_INT(0, buildwalk(db->character, NORTH));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "currently being edited by an immortal"));
+  TEST_ASSERT_NULL(strstr(out_buf, "SecretImm"));
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, real_room(3002));
+  TEST_ASSERT_NULL(world[real_room(3000)].dir_option[NORTH]);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -527,5 +567,6 @@ int main(void)
   RUN_TEST(test_buildwalk_skips_locked_zone_bottom_and_existing_rooms);
   RUN_TEST(test_buildwalk_fails_when_only_free_vnum_is_open_in_redit);
   RUN_TEST(test_buildwalk_refuses_when_current_room_open_in_redit);
+  RUN_TEST(test_lock_messages_hide_invisible_editor_name);
   return UNITY_END();
 }

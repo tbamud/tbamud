@@ -209,7 +209,7 @@ ACMD(do_dig)
   if ((editor = find_room_editor(world[IN_ROOM(ch)].number)) != NULL) {
     send_to_char(ch, "This room (#%d) is currently being edited by %s.\r\n",
                  world[IN_ROOM(ch)].number,
-                 editor->character ? GET_NAME(editor->character) : "someone");
+                 editor->character ? PERS(editor->character, ch) : "someone");
     return;
   }
   /* Lets not allow digging to limbo. After all, it'd just get us more errors 
@@ -255,7 +255,7 @@ ACMD(do_dig)
   /* Don't create or link a room another builder currently has open in redit. */
   if ((editor = find_room_editor(rvnum)) != NULL) {
     send_to_char(ch, "The target room (#%d) is currently being edited by %s.\r\n",
-                 rvnum, editor->character ? GET_NAME(editor->character) : "someone");
+                 rvnum, editor->character ? PERS(editor->character, ch) : "someone");
     return;
   }
   /* Now we know the builder is allowed to make the link. */
@@ -328,13 +328,20 @@ static room_vnum redit_find_new_vnum(zone_rnum zone)
 {
   room_vnum vnum = genolc_zone_bottom(zone);
   room_vnum top = zone_table[zone].top;
-  int rnum;
+  int bot = 0, hi = (int)top_of_world + 1, rnum;
 
   if (vnum > top)
     return NOWHERE;
 
-  for (rnum = 0; rnum <= (int)top_of_world && world[rnum].number < vnum; rnum++)
-    ;
+  /* Binary-search sorted world[] for the first room with number >= vnum. */
+  while (bot < hi) {
+    int mid = bot + (hi - bot) / 2;
+    if (world[mid].number < vnum)
+      bot = mid + 1;
+    else
+      hi = mid;
+  }
+  rnum = bot;
 
   for (;;) {
     if (rnum <= (int)top_of_world && world[rnum].number == vnum) {
@@ -365,7 +372,7 @@ int buildwalk(struct char_data *ch, int dir)
     } else if ((editor = find_room_editor(world[IN_ROOM(ch)].number)) != NULL) {
       send_to_char(ch, "This room (#%d) is currently being edited by %s.\r\n",
                    world[IN_ROOM(ch)].number,
-                   editor->character ? GET_NAME(editor->character) : "someone");
+                   editor->character ? PERS(editor->character, ch) : "someone");
     } else if ((vnum = redit_find_new_vnum(world[IN_ROOM(ch)].zone)) == NOWHERE) {
       send_to_char(ch, "No free vnums are available in this zone!\r\n");
     } else {
