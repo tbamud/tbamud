@@ -141,7 +141,7 @@ room_rnum add_room(struct room_data *room)
   i = top_of_world + 1;
   do {
     i--;
-    for (j = 0; j < DIR_COUNT; j++)
+    for (j = 0; j < NUM_OF_DIRS; j++)
       if (W_EXIT(i, j) && W_EXIT(i, j)->to_room != NOWHERE)
 	W_EXIT(i, j)->to_room += (W_EXIT(i, j)->to_room >= found);
   } while (i > 0);
@@ -548,7 +548,7 @@ int copy_room_strings(struct room_data *dest, struct room_data *source)
   dest->description = str_udup(source->description);
   dest->name = str_udup(source->name);
 
-  for (i = 0; i < DIR_COUNT; i++) {
+  for (i = 0; i < NUM_OF_DIRS; i++) {
     if (!R_EXIT(source, i))
       continue;
 
@@ -579,7 +579,7 @@ int free_room_strings(struct room_data *room)
     free_ex_descriptions(room->ex_description);
 
   /* Free exits. */
-  for (i = 0; i < DIR_COUNT; i++) {
+  for (i = 0; i < NUM_OF_DIRS; i++) {
     if (room->dir_option[i]) {
       if (room->dir_option[i]->general_description)
         free(room->dir_option[i]->general_description);

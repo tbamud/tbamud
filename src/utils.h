@@ -89,6 +89,8 @@ char * convert_from_tabs(char * string);
 int count_non_protocol_chars(char * str);
 char *right_trim_whitespace(const char *string);
 void remove_from_string(char *string, const char *to_remove);
+int apply_happy_hour_exp_bonus(int gain);
+int calculate_exp_gain(const struct char_data *ch, int gain);
 
 /* Public functions made available form weather.c */
 void weather_and_time(int mode);
@@ -123,6 +125,11 @@ unsigned long circle_random(void);
 int MAX(int a, int b);
 int MIN(int a, int b);
 char *CAP(char *txt);
+
+bool	has_combat_opponent(const struct char_data *ch);
+void	begin_pet_combat_action(void);
+void	end_pet_combat_action(void);
+void	clear_pet_combat_if_idle(struct char_data *ch);
 
 /* Followers */
 bool	is_player_pet(const struct char_data *ch);
