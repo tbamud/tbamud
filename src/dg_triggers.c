@@ -155,7 +155,7 @@ void greet_memory_mtrigger(char_data *actor)
     return;
 
   for (ch = world[IN_ROOM(actor)].people; ch; ch = ch->next_in_room) {
-    if (!SCRIPT_MEM(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
+    if (!SCRIPT_MEM(ch) || DEAD(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
         AFF_FLAGGED(ch, AFF_CHARM))
       continue;
     /* find memory line with command only */
@@ -212,7 +212,7 @@ int greet_mtrigger(char_data *actor, int dir)
     struct trig_walk_guard walk;
 
     if (!SCRIPT_CHECK(ch, MTRIG_GREET | MTRIG_GREET_ALL) ||
-        !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
+        DEAD(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
         AFF_FLAGGED(ch, AFF_CHARM))
       continue;
 
@@ -230,6 +230,8 @@ int greet_mtrigger(char_data *actor, int dir)
         ADD_UID_VAR(buf, t, char_script_id(actor), "actor", 0);
         intermediate = script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW);
         if (!intermediate) final = FALSE;
+        if (DEAD(ch))
+          break;
         continue;
       }
     }
@@ -245,7 +247,7 @@ void entry_memory_mtrigger(char_data *ch)
   struct script_memory *mem;
   char buf[MAX_INPUT_LENGTH];
 
-  if (!SCRIPT_MEM(ch) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_MEM(ch) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return;
 
   for (actor = world[IN_ROOM(ch)].people; actor && SCRIPT_MEM(ch);
@@ -312,7 +314,7 @@ int command_mtrigger(char_data *actor, char *cmd, char *argument)
   for (ch = world[IN_ROOM(actor)].people; ch; ch = ch_next) {
     ch_next = ch->next_in_room;
 
-    if (SCRIPT_CHECK(ch, MTRIG_COMMAND) && !AFF_FLAGGED(ch, AFF_CHARM) &&
+    if (SCRIPT_CHECK(ch, MTRIG_COMMAND) && !DEAD(ch) && !AFF_FLAGGED(ch, AFF_CHARM) &&
        ((actor!=ch) || CONFIG_SCRIPT_PLAYERS)) {
       struct trig_walk_guard walk;
 
@@ -342,6 +344,8 @@ int command_mtrigger(char_data *actor, char *cmd, char *argument)
             pop_trig_walk(&walk);
             return 1;
           }
+          if (DEAD(ch))
+            break;
         }
       }
       pop_trig_walk(&walk);

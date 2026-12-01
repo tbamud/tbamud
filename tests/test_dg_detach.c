@@ -1570,6 +1570,61 @@ static void test_player_trigger_resets_after_quit_or_cast_death(void)
   TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
 }
 
+/* Because extract_char() leaves an NPC in the room marked MOB_NOTDEADYET until
+ * extract_pending_chars() at the end of the pulse, resetting GET_TRIG_DEPTH on
+ * exit must not let a self-purged NPC claim another player's command or fire a
+ * greeting a second time in the same pulse. */
+static void test_self_purged_npc_skips_subsequent_command_and_greet_triggers(void)
+{
+  static const char *const lines_cmd[] = {
+    "simulate_mpurge_self",
+    "say never_after_cmd_purge"
+  };
+  static const char *const lines_greet1[] = {
+    "simulate_mpurge_self",
+    "say never_after_greet_purge"
+  };
+  static const char *const lines_greet2[] = {
+    "say second_greet_never"
+  };
+  int r_cmd = register_trig_proto(996, "NpcCmdPurge", MOB_TRIGGER,
+                                  MTRIG_COMMAND, 100, "claim", lines_cmd, 2);
+  int r_g1 = register_trig_proto(997, "NpcGreetPurge", MOB_TRIGGER,
+                                 MTRIG_GREET_ALL, 100, NULL, lines_greet1, 2);
+  int r_g2 = register_trig_proto(998, "NpcGreetSecond", MOB_TRIGGER,
+                                 MTRIG_GREET_ALL, 100, NULL, lines_greet2, 1);
+  char cmd_buf[] = "claim";
+  char arg_buf[] = "";
+
+  /* Command trigger: first player's command purges NPC; second falls through. */
+  attach_trig_to_mob(&test_mob, r_cmd);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(0, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  /* Greet trigger: first arrival purges NPC (skipping sibling greet trigger);
+   * second arrival in the same pulse does not fire the dead NPC again. */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_g1);
+  attach_trig_to_mob(&test_mob, r_g2);
+
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1591,5 +1646,6 @@ int main(void)
   RUN_TEST(test_nested_other_mob_and_room_child_purge_do_not_abort_outer_script);
   RUN_TEST(test_nested_entry_mpurge_followed_by_enter_wtrigger_and_mob_cast_stop_mob);
   RUN_TEST(test_player_trigger_resets_after_quit_or_cast_death);
+  RUN_TEST(test_self_purged_npc_skips_subsequent_command_and_greet_triggers);
   return UNITY_END();
 }
