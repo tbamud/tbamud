@@ -2465,9 +2465,6 @@ static void process_global(struct script_data *sc, trig_data *trig, char *cmd, l
     return;
   }
 
-  if (!sc)
-    return;
-
   add_var(&(sc->global_vars), vd->name, vd->value, id);
   remove_var(&GET_TRIG_VARS(trig), vd->name);
 }
@@ -2599,6 +2596,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
 {
   static int depth = 0;
   int ret_val = default_ret;
+  int saved_owner_purged;
   struct cmdlist_element *cl;
   char cmd[MAX_INPUT_LENGTH], *p;
   struct script_data *sc = 0;
@@ -2661,6 +2659,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
       sc->context = 0;
   }
 
+  saved_owner_purged = dg_owner_purged;
   dg_owner_purged = 0;
 
   for (cl = (mode == TRIG_NEW) ? trig->cmdlist : trig->curr_state;
@@ -2722,10 +2721,14 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         GET_TRIG_LOOPS(trig)++;
         if (cl->loops == 30) {
           cl->loops = 0;
-          if (trig->purged)
+          if (trig->purged) {
+            script_log("Trigger: %s, VNum %d. wait ignored on detached trigger.",
+                       GET_TRIG_NAME(trig), GET_TRIG_VNUM(trig));
             break;
+          }
           process_wait(go, trig, type, "wait 1", cl);
           pop_active_trig(&trig_frame);
+          dg_owner_purged = saved_owner_purged;
           depth--;
           return ret_val;
         }
@@ -2771,6 +2774,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
           pop_active_trig(&trig_frame);
           if (trig->purged && !trig_is_active(trig))
             free_trigger(trig);
+          dg_owner_purged = saved_owner_purged;
           depth--;
           *(obj_data **)go_adress = NULL;
           return ret_val;
@@ -2807,10 +2811,14 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         process_unset(sc, trig, cmd);
 
       else if (!strn_cmp(cmd, "wait ", 5)) {
-        if (trig->purged)
+        if (trig->purged) {
+          script_log("Trigger: %s, VNum %d. wait ignored on detached trigger.",
+                     GET_TRIG_NAME(trig), GET_TRIG_VNUM(trig));
           break;
+        }
         process_wait(go, trig, type, cmd, cl);
         pop_active_trig(&trig_frame);
+        dg_owner_purged = saved_owner_purged;
         depth--;
         return ret_val;
       }
@@ -2839,11 +2847,13 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
             wld_command_interpreter((struct room_data *) go, cmd);
             break;
         }
-        if (dg_owner_purged ||
-            (type == OBJ_TRIGGER && !has_obj_by_uid_in_lookup_table(owner_id))) {
+        if ((type == OBJ_TRIGGER)
+            ? !has_obj_by_uid_in_lookup_table(owner_id)
+            : dg_owner_purged) {
           pop_active_trig(&trig_frame);
           if (trig->purged && !trig_is_active(trig))
             free_trigger(trig);
+          dg_owner_purged = saved_owner_purged;
           depth--;
           if (type == OBJ_TRIGGER)
             *(obj_data **)go_adress = NULL;
@@ -2864,6 +2874,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
     GET_TRIG_DEPTH(trig) = 0;
   }
 
+  dg_owner_purged = saved_owner_purged;
   depth--;
   return ret_val;
 }

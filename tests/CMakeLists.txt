@@ -263,13 +263,14 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     endif()
 
     # Exercises detaching triggers while script_driver_default() or
-    # dg_triggers.c walks them; section GC drops unrelated commands/getters.
+    # dg_triggers.c walks them, plus cast_otrigger() through call_magic().
     add_mud_test(test_dg_detach
         ${MUD_SRCDIR}/utils.c
         ${MUD_SRCDIR}/random.c
         ${MUD_SRCDIR}/dg_handler.c
         ${MUD_SRCDIR}/dg_scripts.c
         ${MUD_SRCDIR}/dg_triggers.c
+        ${MUD_SRCDIR}/spell_parser.c
         ${CMAKE_CURRENT_SOURCE_DIR}/test_dg_detach.c
     )
     target_compile_options(test_dg_detach PRIVATE -ffunction-sections -fdata-sections)

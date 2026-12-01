@@ -1004,6 +1004,7 @@ int cast_otrigger(char_data *actor, obj_data *obj, int spellnum)
 {
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
+  int ret_val;
 
   if (obj == NULL)
     return 1;
@@ -1018,7 +1019,12 @@ int cast_otrigger(char_data *actor, obj_data *obj, int spellnum)
       sprintf(buf, "%d", spellnum);
       add_var(&GET_TRIG_VARS(t), "spell", buf, 0);
       add_var(&GET_TRIG_VARS(t), "spellname", skill_name(spellnum), 0);
-      return script_driver(&obj, t, OBJ_TRIGGER, TRIG_NEW);
+      ret_val = script_driver(&obj, t, OBJ_TRIGGER, TRIG_NEW);
+      /* Don't allow the spell to continue onto a purged object. */
+      if (!obj)
+        return 0;
+      else
+        return ret_val;
     }
   }
 

@@ -15,6 +15,13 @@
 #include "interpreter.h"
 #include "handler.h"
 #include "db.h"
+#include "act.h"
+#include "constants.h"
+#include "spells.h"
+#include "fight.h"
+#include "quest.h"
+#include "oasis.h"
+#include "genzon.h"
 #include "dg_scripts.h"
 #include "dg_event.h"
 
@@ -38,7 +45,11 @@ int dg_owner_purged = 0;
 long max_mob_id = MOB_ID_BASE;
 long max_obj_id = OBJ_ID_BASE;
 const char *dirs[] = { "north", "east", "south", "west", "up", "down", "\n" };
-const int rev_dir[] = { 2, 3, 0, 1, 5, 4 };
+int rev_dir[] = { 2, 3, 0, 1, 5, 4 };
+const char *cmd_door[] = { "open", "close", "unlock", "lock", "pick", "\n" };
+const char *trig_types[] = { "\n" };
+const char *otrig_types[] = { "\n" };
+const char *wtrig_types[] = { "\n" };
 struct time_info_data time_info;
 
 /* Test fixtures and recorded commands */
@@ -54,10 +65,29 @@ static int lookup_inited = 0;
 static char recorded_cmds[16][MAX_INPUT_LENGTH];
 static int recorded_cmd_count = 0;
 static int wait_events_created = 0;
+static int mag_alter_objs_calls = 0;
 
-/* Nested detach callback hook for command_interpreter */
+/* Nested detach and child-load callback hooks */
 static struct char_data *nested_target = NULL;
 static struct trig_data *nested_inner_trig = NULL;
+static int nested_child_load_rnum = NOTHING;
+
+static struct trig_data *attach_trig_to_obj(struct obj_data *obj, int rnum);
+
+static struct obj_data *alloc_heap_obj(const char *short_descr, const char *name)
+{
+  struct obj_data *obj = calloc(1, sizeof(*obj));
+
+  obj->item_number = NOTHING;
+  obj->in_room = 0;
+  obj->worn_on = NOWHERE;
+  obj->short_description = (char *)short_descr;
+  obj->name = (char *)name;
+  obj->next = object_list;
+  object_list = obj;
+  (void)obj_script_id(obj);
+  return obj;
+}
 
 /* Lightweight string helpers normally in interpreter.c */
 void skip_spaces(char **string)
@@ -225,12 +255,19 @@ void obj_command_interpreter(struct obj_data *obj, char *argument)
   }
   if (!strcmp(argument, "simulate_opurge_self") && obj) {
     dg_owner_purged = 1;
-    if (SCRIPT(obj))
-      extract_script(obj, OBJ_TRIGGER);
+    destroy_heap_obj(obj);
   } else if (!strcmp(argument, "consume_owner_no_flag") && obj) {
     /* Removes and frees the object without setting dg_owner_purged, matching
      * a nested command that extracts the owner indirectly. */
     destroy_heap_obj(obj);
+  } else if (!strcmp(argument, "load_self_purging_child") &&
+             nested_child_load_rnum != NOTHING) {
+    /* Mirrors oload triggering load_otrigger() on a new object that purges
+     * itself and leaves dg_owner_purged set if the driver does not isolate
+     * owner survival by UID. */
+    struct obj_data *child = alloc_heap_obj("a transient child", "child");
+    attach_trig_to_obj(child, nested_child_load_rnum);
+    load_otrigger(child);
   }
 }
 
@@ -337,6 +374,116 @@ struct obj_data *get_obj_in_list_vis(struct char_data *ch, char *name, int *numb
   (void)ch; (void)name; (void)number; (void)list;
   return NULL;
 }
+
+/* Additional stubs for spell_parser.c and toolchains without PE section GC
+ * (such as native Windows MinGW). */
+void begin_rescue_action(void) {}
+void end_rescue_action(void) {}
+
+int mag_damage(int level, struct char_data *ch, struct char_data *victim,
+               int spellnum, int savetype)
+{
+  (void)level; (void)ch; (void)victim; (void)spellnum; (void)savetype;
+  return 0;
+}
+
+void mag_affects(int level, struct char_data *ch, struct char_data *victim,
+                 int spellnum, int savetype)
+{ (void)level; (void)ch; (void)victim; (void)spellnum; (void)savetype; }
+
+void mag_unaffects(int level, struct char_data *ch, struct char_data *victim,
+                   int spellnum, int type)
+{ (void)level; (void)ch; (void)victim; (void)spellnum; (void)type; }
+
+void mag_points(int level, struct char_data *ch, struct char_data *victim,
+                int spellnum, int savetype)
+{ (void)level; (void)ch; (void)victim; (void)spellnum; (void)savetype; }
+
+void mag_alter_objs(int level, struct char_data *ch, struct obj_data *obj,
+                    int spellnum, int type)
+{
+  (void)level; (void)ch; (void)obj; (void)spellnum; (void)type;
+  mag_alter_objs_calls++;
+}
+
+void mag_groups(int level, struct char_data *ch, int spellnum, int savetype)
+{ (void)level; (void)ch; (void)spellnum; (void)savetype; }
+
+void mag_masses(int level, struct char_data *ch, int spellnum, int savetype)
+{ (void)level; (void)ch; (void)spellnum; (void)savetype; }
+
+void mag_areas(int level, struct char_data *ch, int spellnum, int savetype)
+{ (void)level; (void)ch; (void)spellnum; (void)savetype; }
+
+void mag_summons(int level, struct char_data *ch, struct obj_data *obj,
+                 int spellnum, int savetype)
+{ (void)level; (void)ch; (void)obj; (void)spellnum; (void)savetype; }
+
+void mag_creations(int level, struct char_data *ch, int spellnum)
+{ (void)level; (void)ch; (void)spellnum; }
+
+void mag_rooms(int level, struct char_data *ch, int spellnum)
+{ (void)level; (void)ch; (void)spellnum; }
+
+ASPELL(spell_charm) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_create_water) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_detect_poison) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_enchant_weapon) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_identify) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_locate_object) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_recall) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_summon) { (void)level; (void)ch; (void)victim; (void)obj; }
+ASPELL(spell_teleport) { (void)level; (void)ch; (void)victim; (void)obj; }
+
+void perform_act(const char *orig, struct char_data *ch, struct obj_data *obj,
+                 void *vict_obj, struct char_data *to)
+{ (void)orig; (void)ch; (void)obj; (void)vict_obj; (void)to; }
+
+int is_empty(zone_rnum zone_nr) { (void)zone_nr; return 0; }
+
+struct obj_data **protect_obj_walk(struct obj_data **next)
+{ (void)next; return NULL; }
+
+long event_time(struct event *event) { (void)event; return 0; }
+
+int can_edit_zone(struct char_data *ch, zone_rnum rnum)
+{ (void)ch; (void)rnum; return TRUE; }
+
+zone_rnum real_zone_by_thing(room_vnum vznum) { (void)vznum; return NOWHERE; }
+
+room_rnum find_target_room(struct char_data *ch, char *rawroomstr)
+{ (void)ch; (void)rawroomstr; return NOWHERE; }
+
+struct char_data *get_char_vis(struct char_data *ch, char *name, int *number, int where)
+{ (void)ch; (void)name; (void)number; (void)where; return NULL; }
+
+struct obj_data *get_obj_vis(struct char_data *ch, char *name, int *num)
+{ (void)ch; (void)name; (void)num; return NULL; }
+
+struct obj_data *get_obj_in_equip_vis(struct char_data *ch, char *arg, int *number,
+                                      struct obj_data *equipment[])
+{ (void)ch; (void)arg; (void)number; (void)equipment; return NULL; }
+
+int generic_find(char *arg, bitvector_t bitvector, struct char_data *ch,
+                 struct char_data **tar_ch, struct obj_data **tar_obj)
+{
+  (void)arg; (void)bitvector; (void)ch;
+  if (tar_ch) *tar_ch = NULL;
+  if (tar_obj) *tar_obj = NULL;
+  return 0;
+}
+
+void extract_obj(struct obj_data *obj)
+{
+  if (obj && obj != &test_obj)
+    destroy_heap_obj(obj);
+}
+
+void hit(struct char_data *ch, struct char_data *victim, int type)
+{ (void)ch; (void)victim; (void)type; }
+
+int skill_message(int dam, struct char_data *ch, struct char_data *vict, int attacktype)
+{ (void)dam; (void)ch; (void)vict; (void)attacktype; return 0; }
 
 /* Prototype and trigger builders */
 static struct cmdlist_element *build_cmdlist(const char *const *lines, int count)
@@ -459,9 +606,11 @@ void setUp(void)
 
   recorded_cmd_count = 0;
   wait_events_created = 0;
+  mag_alter_objs_calls = 0;
   dg_owner_purged = 0;
   nested_target = NULL;
   nested_inner_trig = NULL;
+  nested_child_load_rnum = NOTHING;
   trigger_list = NULL;
 
   memset(&config_info, 0, sizeof(config_info));
@@ -896,7 +1045,7 @@ static void test_obj_timer_leave_and_owner_purged_paths(void)
     "simulate_opurge_self",
     "say never_after_purge"
   };
-  struct obj_data *obj = &test_obj;
+  struct obj_data *obj;
   int rt1 = register_trig_proto(700, "Timer1", OBJ_TRIGGER,
                                 OTRIG_TIMER, 100, NULL, lines_t1, 2);
   int rt2 = register_trig_proto(701, "Timer2", OBJ_TRIGGER,
@@ -929,10 +1078,10 @@ static void test_obj_timer_leave_and_owner_purged_paths(void)
   extract_script(&test_obj, OBJ_TRIGGER);
 
   recorded_cmd_count = 0;
+  obj = alloc_heap_obj("a self-purged object", "purged object");
   tp = attach_trig_to_obj(obj, rp);
   TEST_ASSERT_EQUAL_INT(1, script_driver(&obj, tp, OBJ_TRIGGER, TRIG_NEW));
   TEST_ASSERT_NULL(obj);
-  TEST_ASSERT_NULL(SCRIPT(&test_obj));
   TEST_ASSERT_NULL(trigger_list);
   TEST_ASSERT_EQUAL_INT(0, trig_index[rp]->number);
   TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
@@ -960,15 +1109,7 @@ static void test_obj_consumed_during_dg_cast_and_command_unwinds_cleanly(void)
   struct obj_data *heap_obj;
   struct trig_data *t;
 
-  heap_obj = calloc(1, sizeof(*heap_obj));
-  heap_obj->item_number = NOTHING;
-  heap_obj->in_room = 0;
-  heap_obj->worn_on = NOWHERE;
-  heap_obj->short_description = "a cast-consumed object";
-  heap_obj->name = "cast object";
-  heap_obj->next = object_list;
-  object_list = heap_obj;
-  (void)obj_script_id(heap_obj);
+  heap_obj = alloc_heap_obj("a cast-consumed object", "cast object");
   t = attach_trig_to_obj(heap_obj, rc);
 
   TEST_ASSERT_EQUAL_INT(1, script_driver(&heap_obj, t, OBJ_TRIGGER, TRIG_NEW));
@@ -977,15 +1118,7 @@ static void test_obj_consumed_during_dg_cast_and_command_unwinds_cleanly(void)
   TEST_ASSERT_EQUAL_INT(0, trig_index[rc]->number);
   TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
 
-  heap_obj = calloc(1, sizeof(*heap_obj));
-  heap_obj->item_number = NOTHING;
-  heap_obj->in_room = 0;
-  heap_obj->worn_on = NOWHERE;
-  heap_obj->short_description = "a cmd-consumed object";
-  heap_obj->name = "cmd object";
-  heap_obj->next = object_list;
-  object_list = heap_obj;
-  (void)obj_script_id(heap_obj);
+  heap_obj = alloc_heap_obj("a cmd-consumed object", "cmd object");
   t = attach_trig_to_obj(heap_obj, rk);
 
   TEST_ASSERT_EQUAL_INT(1, script_driver(&heap_obj, t, OBJ_TRIGGER, TRIG_NEW));
@@ -1087,6 +1220,95 @@ static void test_attached_successor_runs_in_same_walk(void)
   extract_script(&test_obj, OBJ_TRIGGER);
 }
 
+/* When an OTRIG_CAST trigger consumes/purges its owner object without an
+ * explicit `return 0`, cast_otrigger() must return 0 so call_magic() /
+ * apply_magic() skips the spell effect instead of dereferencing freed ovict. */
+static void test_cast_otrigger_purging_owner_skips_spell_effect(void)
+{
+  static const char *const lines_keep[] = {
+    "say cast_ok"
+  };
+  static const char *const lines_purge[] = {
+    "dg_cast 'consume_owner' %self%",
+    "say never_after_cast"
+  };
+  int r_keep = register_trig_proto(950, "CastKeep", OBJ_TRIGGER,
+                                   OTRIG_CAST, 100, NULL, lines_keep, 1);
+  int r_purge = register_trig_proto(951, "CastPurge", OBJ_TRIGGER,
+                                    OTRIG_CAST, 100, NULL, lines_purge, 2);
+  struct obj_data *heap_obj;
+
+  spell_info[SPELL_ENCHANT_WEAPON].name = "enchant weapon";
+  spell_info[SPELL_ENCHANT_WEAPON].routines = MAG_ALTER_OBJS;
+  spell_info[SPELL_ENCHANT_WEAPON].violent = 0;
+
+  /* Control: object survives the cast trigger -> spell effect runs. */
+  heap_obj = alloc_heap_obj("a surviving wand", "wand");
+  attach_trig_to_obj(heap_obj, r_keep);
+  TEST_ASSERT_EQUAL_INT(1, call_magic(&test_actor, NULL, heap_obj,
+                                      SPELL_ENCHANT_WEAPON, 10, CAST_SPELL));
+  TEST_ASSERT_EQUAL_INT(1, mag_alter_objs_calls);
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say cast_ok", recorded_cmds[0]);
+  destroy_heap_obj(heap_obj);
+
+  /* Regression: cast trigger destroys its owner -> call_magic() returns 0 and
+   * skips mag_alter_objs(). */
+  recorded_cmd_count = 0;
+  mag_alter_objs_calls = 0;
+  heap_obj = alloc_heap_obj("a fragile wand", "wand");
+  attach_trig_to_obj(heap_obj, r_purge);
+  TEST_ASSERT_EQUAL_INT(0, call_magic(&test_actor, NULL, heap_obj,
+                                      SPELL_ENCHANT_WEAPON, 10, CAST_SPELL));
+  TEST_ASSERT_EQUAL_INT(0, mag_alter_objs_calls);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+  TEST_ASSERT_NULL(trigger_list);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_purge]->number);
+}
+
+/* A nested object load trigger purging its own newly loaded object must not
+ * abort a still-live outer OBJ_TRIGGER or leave its depth nonzero. */
+static void test_nested_child_opurge_does_not_abort_outer_obj_trigger(void)
+{
+  static const char *const lines_child[] = {
+    "simulate_opurge_self",
+    "say child_never"
+  };
+  static const char *const lines_outer[] = {
+    "load_self_purging_child",
+    "say outer_finished"
+  };
+  int r_child = register_trig_proto(960, "ChildSelfPurge", OBJ_TRIGGER,
+                                    OTRIG_LOAD, 100, NULL, lines_child, 2);
+  int r_outer = register_trig_proto(961, "OuterLoader", OBJ_TRIGGER,
+                                    OTRIG_TIMER, 100, NULL, lines_outer, 2);
+  struct trig_data *t_outer;
+
+  nested_child_load_rnum = r_child;
+  t_outer = attach_trig_to_obj(&test_obj, r_outer);
+
+  /* First pass: child purges itself, outer trigger still finishes cleanly. */
+  timer_otrigger(&test_obj);
+  TEST_ASSERT_NOT_NULL(SCRIPT(&test_obj));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t_outer));
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_child]->number);
+  TEST_ASSERT_EQUAL_INT(1, trig_index[r_outer]->number);
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("load_self_purging_child", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("simulate_opurge_self", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_STRING("say outer_finished", recorded_cmds[2]);
+
+  /* Second pass: outer trigger can fire again (depth was reset to 0). */
+  recorded_cmd_count = 0;
+  timer_otrigger(&test_obj);
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t_outer));
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_child]->number);
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("load_self_purging_child", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("simulate_opurge_self", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_STRING("say outer_finished", recorded_cmds[2]);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1102,5 +1324,7 @@ int main(void)
   RUN_TEST(test_obj_timer_leave_and_owner_purged_paths);
   RUN_TEST(test_obj_consumed_during_dg_cast_and_command_unwinds_cleanly);
   RUN_TEST(test_attached_successor_runs_in_same_walk);
+  RUN_TEST(test_cast_otrigger_purging_owner_skips_spell_effect);
+  RUN_TEST(test_nested_child_opurge_does_not_abort_outer_obj_trigger);
   return UNITY_END();
 }

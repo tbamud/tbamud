@@ -100,10 +100,12 @@ test_exp_gain: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(filter-out $(SRCDIR)/fight.c,$^) $(LIBS)
 
 # Exercises detaching triggers while script_driver_default() or dg_triggers.c
-# walks them; section GC drops unrelated commands and variable getters.
+# walks them, plus cast_otrigger() through call_magic(); section GC drops
+# unrelated commands and variable getters.
 test_dg_detach: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                 $(SRCDIR)/dg_handler.c $(SRCDIR)/dg_scripts.c \
-                $(SRCDIR)/dg_triggers.c test_dg_detach.c
+                $(SRCDIR)/dg_triggers.c $(SRCDIR)/spell_parser.c \
+                test_dg_detach.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
 # ---------------------------------------------------------------------------
