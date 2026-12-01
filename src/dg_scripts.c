@@ -2869,7 +2869,11 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
   } else {
     free_varlist(GET_TRIG_VARS(trig));
     GET_TRIG_VARS(trig) = NULL;
-    GET_TRIG_DEPTH(trig) = 0;
+    /* Keep depth non-zero on dead NPCs until end-of-pulse extraction so the
+     * same trigger cannot re-fire in the same pulse, while still resetting
+     * retained player triggers across menu re-entry. */
+    if (type != MOB_TRIGGER || !IS_NPC((char_data *) go) || !DEAD((char_data *) go))
+      GET_TRIG_DEPTH(trig) = 0;
   }
 
   depth--;
