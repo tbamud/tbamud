@@ -227,6 +227,11 @@ void command_interpreter(struct char_data *ch, char *argument)
   if (!strcmp(argument, "trigger_nested_detach") && nested_target && nested_inner_trig) {
     struct char_data *helper = &test_helper_mob;
     script_driver(&helper, nested_inner_trig, MOB_TRIGGER, TRIG_NEW);
+  } else if (!strcmp(argument, "move_trigger_entry") && ch) {
+    entry_mtrigger(ch);
+  } else if (!strcmp(argument, "simulate_mpurge_self") && ch) {
+    dg_owner_purged = 1;
+    SET_BIT_AR(MOB_FLAGS(ch), MOB_NOTDEADYET);
   }
 }
 
@@ -1309,6 +1314,36 @@ static void test_nested_child_opurge_does_not_abort_outer_obj_trigger(void)
   TEST_ASSERT_EQUAL_STRING("say outer_finished", recorded_cmds[2]);
 }
 
+/* When movement during a mob trigger fires a nested entry_mtrigger() on the
+ * same mob and that nested trigger purges itself (setting dg_owner_purged),
+ * the outer mob trigger must stop instead of running further commands. */
+static void test_nested_entry_mpurge_stops_outer_mob_script(void)
+{
+  static const char *const lines_entry[] = {
+    "simulate_mpurge_self",
+    "say never_in_entry"
+  };
+  static const char *const lines_outer[] = {
+    "move_trigger_entry",
+    "say never_after_entry_purge"
+  };
+  struct char_data *ch = &test_mob;
+  int r_entry = register_trig_proto(970, "EntryPurgeSelf", MOB_TRIGGER,
+                                    MTRIG_ENTRY, 100, NULL, lines_entry, 2);
+  int r_outer = register_trig_proto(971, "OuterMover", MOB_TRIGGER,
+                                    MTRIG_GREET_ALL, 100, NULL, lines_outer, 2);
+  struct trig_data *t_outer;
+
+  t_outer = attach_trig_to_mob(ch, r_outer);
+  attach_trig_to_mob(ch, r_entry);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&ch, t_outer, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_TRUE(DEAD(ch));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("move_trigger_entry", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[1]);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1326,5 +1361,6 @@ int main(void)
   RUN_TEST(test_attached_successor_runs_in_same_walk);
   RUN_TEST(test_cast_otrigger_purging_owner_skips_spell_effect);
   RUN_TEST(test_nested_child_opurge_does_not_abort_outer_obj_trigger);
+  RUN_TEST(test_nested_entry_mpurge_stops_outer_mob_script);
   return UNITY_END();
 }

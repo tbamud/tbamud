@@ -2596,7 +2596,6 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
 {
   static int depth = 0;
   int ret_val = default_ret;
-  int saved_owner_purged;
   struct cmdlist_element *cl;
   char cmd[MAX_INPUT_LENGTH], *p;
   struct script_data *sc = 0;
@@ -2659,7 +2658,6 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
       sc->context = 0;
   }
 
-  saved_owner_purged = dg_owner_purged;
   dg_owner_purged = 0;
 
   for (cl = (mode == TRIG_NEW) ? trig->cmdlist : trig->curr_state;
@@ -2728,7 +2726,6 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
           }
           process_wait(go, trig, type, "wait 1", cl);
           pop_active_trig(&trig_frame);
-          dg_owner_purged = saved_owner_purged;
           depth--;
           return ret_val;
         }
@@ -2774,7 +2771,6 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
           pop_active_trig(&trig_frame);
           if (trig->purged && !trig_is_active(trig))
             free_trigger(trig);
-          dg_owner_purged = saved_owner_purged;
           depth--;
           *(obj_data **)go_adress = NULL;
           return ret_val;
@@ -2818,7 +2814,6 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         }
         process_wait(go, trig, type, cmd, cl);
         pop_active_trig(&trig_frame);
-        dg_owner_purged = saved_owner_purged;
         depth--;
         return ret_val;
       }
@@ -2853,7 +2848,6 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
           pop_active_trig(&trig_frame);
           if (trig->purged && !trig_is_active(trig))
             free_trigger(trig);
-          dg_owner_purged = saved_owner_purged;
           depth--;
           if (type == OBJ_TRIGGER)
             *(obj_data **)go_adress = NULL;
@@ -2874,7 +2868,6 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
     GET_TRIG_DEPTH(trig) = 0;
   }
 
-  dg_owner_purged = saved_owner_purged;
   depth--;
   return ret_val;
 }
