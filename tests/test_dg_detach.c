@@ -71,7 +71,9 @@ static int mag_alter_objs_calls = 0;
 static struct char_data *nested_target = NULL;
 static struct trig_data *nested_inner_trig = NULL;
 static int nested_child_load_rnum = NOTHING;
+static int nested_mob_load_rnum = NOTHING;
 
+static struct trig_data *attach_trig_to_mob(struct char_data *ch, int rnum);
 static struct trig_data *attach_trig_to_obj(struct obj_data *obj, int rnum);
 
 static struct obj_data *alloc_heap_obj(const char *short_descr, const char *name)
@@ -229,6 +231,17 @@ void command_interpreter(struct char_data *ch, char *argument)
     script_driver(&helper, nested_inner_trig, MOB_TRIGGER, TRIG_NEW);
   } else if (!strcmp(argument, "move_trigger_entry") && ch) {
     entry_mtrigger(ch);
+  } else if (!strcmp(argument, "move_trigger_entry_and_enter") && ch) {
+    /* Mirrors do_simple_move(): entry_mtrigger() followed by enter_wtrigger(). */
+    if (entry_mtrigger(ch))
+      enter_wtrigger(&test_rooms[0], ch, 0);
+  } else if (!strcmp(argument, "load_self_purging_mob") &&
+             nested_mob_load_rnum != NOTHING) {
+    if (SCRIPT(&test_helper_mob))
+      extract_script(&test_helper_mob, MOB_TRIGGER);
+    REMOVE_BIT_AR(MOB_FLAGS(&test_helper_mob), MOB_NOTDEADYET);
+    attach_trig_to_mob(&test_helper_mob, nested_mob_load_rnum);
+    load_mtrigger(&test_helper_mob);
   } else if (!strcmp(argument, "simulate_mpurge_self") && ch) {
     dg_owner_purged = 1;
     SET_BIT_AR(MOB_FLAGS(ch), MOB_NOTDEADYET);
@@ -283,6 +296,12 @@ void wld_command_interpreter(struct room_data *room, char *argument)
     snprintf(recorded_cmds[recorded_cmd_count], MAX_INPUT_LENGTH, "%s", argument);
     recorded_cmd_count++;
   }
+  if (!strcmp(argument, "load_self_purging_child") &&
+      nested_child_load_rnum != NOTHING) {
+    struct obj_data *child = alloc_heap_obj("a transient room child", "child");
+    attach_trig_to_obj(child, nested_child_load_rnum);
+    load_otrigger(child);
+  }
 }
 
 void do_dg_cast(void *go, struct script_data *sc, trig_data *trig, int type, char *cmd)
@@ -290,6 +309,10 @@ void do_dg_cast(void *go, struct script_data *sc, trig_data *trig, int type, cha
   (void)sc; (void)trig;
   if (type == OBJ_TRIGGER && go && cmd && strstr(cmd, "consume_owner"))
     destroy_heap_obj((struct obj_data *)go);
+  else if (type == MOB_TRIGGER && go && cmd && strstr(cmd, "purge_mob_owner")) {
+    SET_BIT_AR(MOB_FLAGS((struct char_data *)go), MOB_NOTDEADYET);
+    dg_owner_purged = 0;
+  }
 }
 
 void do_dg_affect(void *go, struct script_data *sc, trig_data *trig, int type, char *cmd)
@@ -588,6 +611,15 @@ static struct trig_data *attach_trig_to_obj(struct obj_data *obj, int rnum)
   return t;
 }
 
+static struct trig_data *attach_trig_to_room(struct room_data *room, int rnum)
+{
+  struct trig_data *t = instantiate_trig(rnum);
+  if (!SCRIPT(room))
+    CREATE(SCRIPT(room), struct script_data, 1);
+  add_trigger(SCRIPT(room), t, -1);
+  return t;
+}
+
 static void reset_trig_index(void)
 {
   int i;
@@ -616,6 +648,7 @@ void setUp(void)
   nested_target = NULL;
   nested_inner_trig = NULL;
   nested_child_load_rnum = NOTHING;
+  nested_mob_load_rnum = NOTHING;
   trigger_list = NULL;
 
   memset(&config_info, 0, sizeof(config_info));
@@ -1344,6 +1377,130 @@ static void test_nested_entry_mpurge_stops_outer_mob_script(void)
   TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[1]);
 }
 
+/* When a nested load trigger purges a *different* mobile or a child object,
+ * a surviving outer mob trigger or room trigger must still finish its
+ * remaining commands, reset GET_TRIG_DEPTH to 0, and fire again cleanly. */
+static void test_nested_other_mob_and_room_child_purge_do_not_abort_outer_script(void)
+{
+  static const char *const lines_child_mob[] = {
+    "simulate_mpurge_self",
+    "say child_mob_never"
+  };
+  static const char *const lines_outer_mob[] = {
+    "load_self_purging_mob",
+    "say mob_outer_finished"
+  };
+  static const char *const lines_child_obj[] = {
+    "simulate_opurge_self",
+    "say child_obj_never"
+  };
+  static const char *const lines_outer_room[] = {
+    "load_self_purging_child",
+    "say room_outer_finished"
+  };
+  int r_child_mob = register_trig_proto(980, "ChildMobPurge", MOB_TRIGGER,
+                                        MTRIG_LOAD, 100, NULL, lines_child_mob, 2);
+  int r_outer_mob = register_trig_proto(981, "OuterMobLoader", MOB_TRIGGER,
+                                        MTRIG_GREET_ALL, 100, NULL, lines_outer_mob, 2);
+  int r_child_obj = register_trig_proto(982, "ChildObjPurge", OBJ_TRIGGER,
+                                        OTRIG_LOAD, 100, NULL, lines_child_obj, 2);
+  int r_outer_room = register_trig_proto(983, "OuterRoomLoader", WLD_TRIGGER,
+                                         WTRIG_ENTER, 100, NULL, lines_outer_room, 2);
+  struct trig_data *t_outer_mob;
+  struct trig_data *t_outer_room;
+
+  nested_mob_load_rnum = r_child_mob;
+  t_outer_mob = attach_trig_to_mob(&test_mob, r_outer_mob);
+
+  /* Surviving mob: first pass finishes and resets depth; second pass fires again. */
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_FALSE(DEAD(&test_mob));
+  TEST_ASSERT_TRUE(DEAD(&test_helper_mob));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t_outer_mob));
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("load_self_purging_mob", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_STRING("say mob_outer_finished", recorded_cmds[2]);
+
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t_outer_mob));
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say mob_outer_finished", recorded_cmds[2]);
+
+  /* Surviving room: child object self-purge must not abort the room trigger. */
+  recorded_cmd_count = 0;
+  nested_child_load_rnum = r_child_obj;
+  t_outer_room = attach_trig_to_room(&test_rooms[0], r_outer_room);
+
+  TEST_ASSERT_EQUAL_INT(1, enter_wtrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t_outer_room));
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r_child_obj]->number);
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("load_self_purging_child", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("simulate_opurge_self", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_STRING("say room_outer_finished", recorded_cmds[2]);
+
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(1, enter_wtrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t_outer_room));
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("say room_outer_finished", recorded_cmds[2]);
+}
+
+/* Even when enter_wtrigger() runs right after entry_mtrigger() (clearing the
+ * shared dg_owner_purged flag), or when dg_cast purges the running mob, the
+ * outer mob trigger must detect DEAD(ch) and skip its remaining commands. */
+static void test_nested_entry_mpurge_followed_by_enter_wtrigger_and_mob_cast_stop_mob(void)
+{
+  static const char *const lines_entry[] = {
+    "simulate_mpurge_self",
+    "say never_in_entry"
+  };
+  static const char *const lines_wenter[] = {
+    "say room_enter_cleared_flag"
+  };
+  static const char *const lines_outer_move[] = {
+    "move_trigger_entry_and_enter",
+    "say never_after_move_purge"
+  };
+  static const char *const lines_outer_cast[] = {
+    "dg_cast 'purge_mob_owner' %self%",
+    "say never_after_mob_cast"
+  };
+  struct char_data *ch = &test_mob;
+  int r_entry = register_trig_proto(990, "EntryPurge2", MOB_TRIGGER,
+                                    MTRIG_ENTRY, 100, NULL, lines_entry, 2);
+  int r_wenter = register_trig_proto(991, "RoomEnter", WLD_TRIGGER,
+                                     WTRIG_ENTER, 100, NULL, lines_wenter, 1);
+  int r_outer_move = register_trig_proto(992, "OuterMove2", MOB_TRIGGER,
+                                         MTRIG_GREET_ALL, 100, NULL, lines_outer_move, 2);
+  int r_outer_cast = register_trig_proto(993, "OuterCast", MOB_TRIGGER,
+                                         MTRIG_GREET_ALL, 100, NULL, lines_outer_cast, 2);
+  struct trig_data *t_outer;
+
+  t_outer = attach_trig_to_mob(ch, r_outer_move);
+  attach_trig_to_mob(ch, r_entry);
+  attach_trig_to_room(&test_rooms[0], r_wenter);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&ch, t_outer, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_TRUE(DEAD(ch));
+  TEST_ASSERT_EQUAL_INT(3, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("move_trigger_entry_and_enter", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_STRING("say room_enter_cleared_flag", recorded_cmds[2]);
+
+  /* Also stop after dg_cast when the executing mob is marked DEAD(). */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  t_outer = attach_trig_to_mob(ch, r_outer_cast);
+
+  TEST_ASSERT_EQUAL_INT(1, script_driver(&ch, t_outer, MOB_TRIGGER, TRIG_NEW));
+  TEST_ASSERT_TRUE(DEAD(ch));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1362,5 +1519,7 @@ int main(void)
   RUN_TEST(test_cast_otrigger_purging_owner_skips_spell_effect);
   RUN_TEST(test_nested_child_opurge_does_not_abort_outer_obj_trigger);
   RUN_TEST(test_nested_entry_mpurge_stops_outer_mob_script);
+  RUN_TEST(test_nested_other_mob_and_room_child_purge_do_not_abort_outer_script);
+  RUN_TEST(test_nested_entry_mpurge_followed_by_enter_wtrigger_and_mob_cast_stop_mob);
   return UNITY_END();
 }

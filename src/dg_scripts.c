@@ -2586,6 +2586,19 @@ static struct script_data *script_of(void *go, int type)
   return NULL;
 }
 
+/* Check whether the specific entity running this frame was purged or
+ * extracted, rather than relying on the shared global dg_owner_purged flag
+ * which a nested trigger on a different entity can set or clear. */
+static int script_owner_purged(void *go, int type, long owner_id)
+{
+  switch (type) {
+    case MOB_TRIGGER: return DEAD((char_data *) go);
+    case OBJ_TRIGGER: return !has_obj_by_uid_in_lookup_table(owner_id);
+    case WLD_TRIGGER: return FALSE;
+  }
+  return FALSE;
+}
+
 int script_driver(void *go_adress, trig_data *trig, int type, int mode)
 {
   return script_driver_default(go_adress, trig, type, mode, 1);
@@ -2767,12 +2780,13 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
       else if (!strn_cmp(cmd, "dg_cast ", 8)) {
         long owner_id = (type == OBJ_TRIGGER) ? obj_script_id((obj_data *) go) : 0;
         do_dg_cast(go, sc, trig, type, cmd);
-        if (type == OBJ_TRIGGER && !has_obj_by_uid_in_lookup_table(owner_id)) {
+        if (script_owner_purged(go, type, owner_id)) {
           pop_active_trig(&trig_frame);
           if (trig->purged && !trig_is_active(trig))
             free_trigger(trig);
           depth--;
-          *(obj_data **)go_adress = NULL;
+          if (type == OBJ_TRIGGER)
+            *(obj_data **)go_adress = NULL;
           return ret_val;
         }
         sc = script_of(go, type);
@@ -2842,9 +2856,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
             wld_command_interpreter((struct room_data *) go, cmd);
             break;
         }
-        if ((type == OBJ_TRIGGER)
-            ? !has_obj_by_uid_in_lookup_table(owner_id)
-            : dg_owner_purged) {
+        if (script_owner_purged(go, type, owner_id)) {
           pop_active_trig(&trig_frame);
           if (trig->purged && !trig_is_active(trig))
             free_trigger(trig);
