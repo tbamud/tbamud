@@ -369,6 +369,24 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     endif()
     add_test(NAME test_genolc_savers COMMAND test_genolc_savers)
 
+    # Flag fields and check_bitvector_names() in db.c.  test_db.c includes
+    # db.c to reach its static helpers, so neither db.c nor the stubs are
+    # compiled on their own.  Section GC drops the rest of db.c.
+    add_executable(test_db
+        ${UNITY_SRC}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_db.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_db_autowiz.c
+    )
+    target_include_directories(test_db PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_db PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_db APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_db APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    add_test(NAME test_db COMMAND test_db)
+
     add_executable(test_world_editor_delete
         ${UNITY_SRC}
         ${STUBS_SRC}
@@ -381,12 +399,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         ${MUD_SRCDIR}/genobj.c
         ${MUD_SRCDIR}/genwld.c
         ${MUD_SRCDIR}/genzon.c
+        ${MUD_SRCDIR}/genshp.c
         ${MUD_SRCDIR}/oasis.c
         ${MUD_SRCDIR}/oasis_delete.c
         ${MUD_SRCDIR}/dg_handler.c
         ${MUD_SRCDIR}/medit.c
         ${MUD_SRCDIR}/oedit.c
         ${MUD_SRCDIR}/redit.c
+        ${MUD_SRCDIR}/sedit.c
+        ${MUD_SRCDIR}/zedit.c
         ${CMAKE_CURRENT_SOURCE_DIR}/test_world_editor_delete.c
     )
     target_include_directories(test_world_editor_delete PRIVATE ${TEST_INCLUDES})
@@ -419,6 +440,33 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_redit_save_drafts APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
     add_test(NAME test_redit_save_drafts COMMAND test_redit_save_drafts)
+
+    add_executable(test_oasis_dig_buildwalk
+        ${UNITY_SRC}
+        ${STUBS_SRC}
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/constants.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/genolc.c
+        ${MUD_SRCDIR}/genwld.c
+        ${MUD_SRCDIR}/genzon.c
+        ${MUD_SRCDIR}/oasis.c
+        ${MUD_SRCDIR}/oasis_delete.c
+        ${MUD_SRCDIR}/dg_handler.c
+        ${MUD_SRCDIR}/redit.c
+        ${MUD_SRCDIR}/oasis_copy.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_oasis_dig_buildwalk.c
+    )
+    target_include_directories(test_oasis_dig_buildwalk PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_oasis_dig_buildwalk PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_oasis_dig_buildwalk APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_oasis_dig_buildwalk APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    add_test(NAME test_oasis_dig_buildwalk COMMAND test_oasis_dig_buildwalk)
 
     if(UNIX)
         add_mud_test(test_trigger_save

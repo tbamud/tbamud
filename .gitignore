@@ -111,6 +111,7 @@ tests/test_mail
 tests/test_objsave
 tests/test_players
 tests/test_display
+tests/test_db
 tests/test_dg_detach
 tests/test-results/
 
@@ -120,3 +121,4 @@ autom4te.cache/
 tests/test_genolc_savers
 tests/test_boards
 tests/test_redit_save_drafts
+tests/test_oasis_dig_buildwalk

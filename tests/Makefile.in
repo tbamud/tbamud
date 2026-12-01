@@ -34,7 +34,7 @@ STUBS_SRC  = test_stubs.c
 UTILS_SRC  = $(SRCDIR)/utils.c $(SRCDIR)/random.c
 
 # All test binaries
-TESTS = test_utils test_random test_interpreter test_class test_lists test_handler test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_exp_gain test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display test_boards test_redit_save_drafts test_dg_detach
+TESTS = test_utils test_random test_interpreter test_class test_lists test_handler test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_exp_gain test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display test_boards test_redit_save_drafts test_db test_oasis_dig_buildwalk test_dg_detach
 .PHONY: all test clean
 
 all: $(TESTS)
@@ -200,6 +200,15 @@ test_quest: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
             $(SRCDIR)/interpreter.c $(SRCDIR)/dg_mobcmd.c test_quest.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
+# ---------------------------------------------------------------------------
+# test_db - covers the flag-field readers and check_bitvector_names() in
+# src/db.c.  test_db.c includes db.c to reach its static helpers, so db.c is
+# not compiled on its own and test_stubs.c is not linked.  Section GC drops
+# the rest of db.c, which needs the running game.
+# ---------------------------------------------------------------------------
+test_db: $(UNITY_SRC) test_db.c test_db_autowiz.c $(SRCDIR)/db.c $(SRCDIR)/util/autowiz.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(UNITY_SRC) test_db.c test_db_autowiz.c $(LIBS)
+
 test_editor_lifecycle: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                        $(SRCDIR)/lists.c $(SRCDIR)/handler.c \
                        $(SRCDIR)/interpreter.c $(SRCDIR)/act.comm.c \
@@ -215,10 +224,21 @@ test_world_editor_delete: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                           $(SRCDIR)/constants.c $(SRCDIR)/lists.c \
                           $(SRCDIR)/genolc.c $(SRCDIR)/genmob.c \
                           $(SRCDIR)/genobj.c $(SRCDIR)/genwld.c \
+                          $(SRCDIR)/genzon.c $(SRCDIR)/genshp.c \
+                          $(SRCDIR)/oasis.c $(SRCDIR)/oasis_delete.c \
+                          $(SRCDIR)/dg_handler.c $(SRCDIR)/medit.c \
+                          $(SRCDIR)/oedit.c $(SRCDIR)/redit.c \
+                          $(SRCDIR)/sedit.c $(SRCDIR)/zedit.c \
+                          test_world_editor_delete.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
+
+test_oasis_dig_buildwalk: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+                          $(SRCDIR)/constants.c $(SRCDIR)/lists.c \
+                          $(SRCDIR)/genolc.c $(SRCDIR)/genwld.c \
                           $(SRCDIR)/genzon.c $(SRCDIR)/oasis.c \
                           $(SRCDIR)/oasis_delete.c $(SRCDIR)/dg_handler.c \
-                          $(SRCDIR)/medit.c $(SRCDIR)/oedit.c \
-                          $(SRCDIR)/redit.c test_world_editor_delete.c
+                          $(SRCDIR)/redit.c $(SRCDIR)/oasis_copy.c \
+                          test_oasis_dig_buildwalk.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
 # ---------------------------------------------------------------------------

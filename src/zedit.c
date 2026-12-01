@@ -347,13 +347,39 @@ static void zedit_save_internally(struct descriptor_data *d)
       case 'O':
         objloaded = TRUE;
         break;
+      case '*':
+        /* Editor-created placeholders (tagged with orig_cmd by
+         * zedit_disable_command()) stay in OLC_ZONE(d)->cmd so OLC_VAL never
+         * shifts, but drop them here instead of writing '*' back into
+         * zone_table: reset_zone() sets last_cmd = 0 on '*', which would skip
+         * every subsequent if_flag command until reboot.  Existing untagged
+         * '*' entries (e.g. boot-disabled commands) are preserved, matching
+         * master.
+         *
+         * Removing G/E/P/O does not remove an earlier mob or named container
+         * (any P whose container arg3 was deleted is already disabled by
+         * oedit_renumber_open_editors()), so surviving siblings keep their
+         * loader state.  Removing M clears mobloaded so orphaned G/E cannot
+         * latch onto an earlier mob. */
+        if (!MYCMD.orig_cmd) {
+          mobloaded = objloaded = FALSE;
+          break;
+        }
+        if (MYCMD.orig_cmd == 'G' || MYCMD.orig_cmd == 'E' ||
+            MYCMD.orig_cmd == 'P' || MYCMD.orig_cmd == 'O')
+          ;
+        else if (MYCMD.orig_cmd == 'M')
+          mobloaded = FALSE;
+        else
+          mobloaded = objloaded = FALSE;
+        continue;
       default:
         mobloaded = objloaded = FALSE;
         break;
     }
     /* The insert position must count only the commands actually written:
-     * a skipped 'G'/'E'/'P' above leaves subcmd running ahead of the list,
-     * and add_cmd_to_list() silently discards anything past the end. */
+     * a skipped 'G'/'E'/'P' or '*' above leaves subcmd running ahead of the
+     * list, and add_cmd_to_list() silently discards anything past the end. */
     add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &MYCMD, pos++);
   }
 
@@ -940,6 +966,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
     if (toupper(*arg) == 'A') {
       if (OLC_CMD(d).command == 'N') {
         OLC_CMD(d).command = '*';
+        OLC_CMD(d).orig_cmd = '\0';
       }
       zedit_disp_menu(d);
       break;
@@ -955,22 +982,30 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 
 /*-------------------------------------------------------------------*/
   case ZEDIT_COMMAND_TYPE:
-    /* Parse the input for which type of command this is, and goto next quiz. */
-    OLC_CMD(d).command = toupper(*arg);
-    if (!OLC_CMD(d).command || (strchr("MOPEDGRTV", OLC_CMD(d).command) == NULL)) {
-      write_to_output(d, "Invalid choice, try again : ");
-    } else {
-      if (OLC_VAL(d)) {	/* If there was a previous command. */
-        if (OLC_CMD(d).command == 'T' || OLC_CMD(d).command == 'V') {
-          OLC_CMD(d).if_flag = 1;
+    /* Parse the input for which type of command this is, and goto next quiz.
+     * Validate the candidate before mutating the row so rejected input (such
+     * as 'S', the list terminator) cannot truncate the draft and hide later
+     * commands from concurrent deletion renumbering. */
+    {
+      char cmd = toupper(*arg);
+
+      if (!cmd || (strchr("MOPEDGRTV", cmd) == NULL)) {
+        write_to_output(d, "Invalid choice, try again : ");
+      } else {
+        OLC_CMD(d).command = cmd;
+        OLC_CMD(d).orig_cmd = '\0';
+        if (OLC_VAL(d)) {	/* If there was a previous command. */
+          if (OLC_CMD(d).command == 'T' || OLC_CMD(d).command == 'V') {
+            OLC_CMD(d).if_flag = 1;
+            zedit_disp_arg1(d);
+          } else {
+            write_to_output(d, "Is this command dependent on the success of the previous one? (y/n)\r\n");
+            OLC_MODE(d) = ZEDIT_IF_FLAG;
+          }
+        } else {	/* 'if-flag' not appropriate. */
+          OLC_CMD(d).if_flag = 0;
           zedit_disp_arg1(d);
-        } else {
-	  write_to_output(d, "Is this command dependent on the success of the previous one? (y/n)\r\n");
-	  OLC_MODE(d) = ZEDIT_IF_FLAG;
         }
-      } else {	/* 'if-flag' not appropriate. */
-	OLC_CMD(d).if_flag = 0;
-	zedit_disp_arg1(d);
       }
     }
     break;

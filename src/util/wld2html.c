@@ -340,26 +340,39 @@ void discrete_load(FILE * fl)
   }
 }
 
+#define FLAG_FIELD_BITS 32
+
 long asciiflag_conv(char *flag)
 {
-  long flags = 0;
-  int is_number = 1;
-  register char *p;
+  unsigned long flags = 0;
+  int is_number = 1, bit;
+  char *p;
 
   for (p = flag; *p; p++) {
-    if (islower(*p))
-      flags |= 1 << (*p - 'a');
-    else if (isupper(*p))
-      flags |= 1 << (26 + (*p - 'A'));
+    unsigned char ch = (unsigned char)*p;
 
-    if (!isdigit(*p))
+    if (islower(ch))
+      bit = *p - 'a';
+    else if (isupper(ch))
+      bit = 26 + (*p - 'A');
+    else
+      bit = -1;
+
+    if (bit >= FLAG_FIELD_BITS)
+      fprintf(stderr, "Flag letter '%c' in \"%s\" would be bit %d, past the %d a flag field holds; ignoring it.\n",
+              *p, flag, bit, FLAG_FIELD_BITS);
+    else if (bit >= 0)
+      flags |= 1UL << bit;
+
+    /* Allow the first character to be a minus sign */
+    if (!isdigit(ch) && (*p != '-' || p != flag))
       is_number = 0;
   }
 
   if (is_number)
-    flags = atol(flag);
+    return (atol(flag));
 
-  return (flags);
+  return ((long)flags);
 }
 
 /* load the rooms */
