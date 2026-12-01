@@ -1498,13 +1498,83 @@ static void test_zedit_save_preserves_tv_across_room_trigger(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[7].command);
 }
 
+/* 20. Rejected 's' at ZEDIT_COMMAND_TYPE does not hide later commands from deletion */
+static void test_zedit_rejected_s_does_not_skip_object_delete_renumbering(void)
+{
+  struct descriptor_data *dz = make_builder("CmdTypeZedit");
+  struct descriptor_data *del = make_builder("ObjDeleter");
+  room_rnum r3000 = real_room(3000);
+  struct reset_com cmds[2];
 
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'M'; cmds[0].arg1 = real_mobile(3000); cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'O'; cmds[1].arg1 = real_object(3001); cmds[1].arg2 = 1; cmds[1].arg3 = r3000;
+  open_zedit(dz, 3000, cmds, 2);
 
+  /* Enter edit on row 0 and submit rejected 's' (the list terminator 'S'). */
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "0");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_COMMAND_TYPE, OLC_MODE(dz));
 
+  clear_output();
+  feed_zedit(dz, "s");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Invalid choice"));
+  TEST_ASSERT_EQUAL_INT(ZEDIT_COMMAND_TYPE, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT(2, count_commands(OLC_ZONE(dz)->cmd));
 
+  /* Delete object 3000 during the retry prompt; object 3001 shifts from 1 to 0. */
+  open_oedit(del, 3000);
+  feed_oedit(del, "x");
+  feed_oedit(del, "y");
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), OLC_ZONE(dz)->cmd[1].arg1);
 
+  /* Retry row 0 with a valid command and save; row 1 must save as object 3001. */
+  feed_zedit(dz, "m");
+  feed_zedit(dz, "3000");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
 
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
 
+/* 21. Header-only zedit save preserves existing untagged '*' disabled entries */
+static void test_zedit_header_only_save_preserves_untagged_disabled_star(void)
+{
+  struct descriptor_data *dz = make_builder("HeaderZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum o0 = real_object(3000);
+  struct reset_com cmds[3];
+
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'M'; cmds[0].arg1 = m0; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = '*'; cmds[1].orig_cmd = '\0'; /* boot-disabled '*' */
+  cmds[2].command = 'O'; cmds[2].if_flag = 1; cmds[2].arg1 = o0; cmds[2].arg2 = 1; cmds[2].arg3 = r3000;
+  open_zedit(dz, 3000, cmds, 3);
+
+  /* Rename the zone only (header-only edit: number = 1, age = 0) and save. */
+  feed_zedit(dz, "z");
+  feed_zedit(dz, "Renamed Zone");
+  TEST_ASSERT_EQUAL_INT(1, OLC_ZONE(dz)->number);
+  TEST_ASSERT_EQUAL_INT(0, OLC_ZONE(dz)->age);
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  /* Existing untagged '*' must remain so the conditional O stays skipped. */
+  TEST_ASSERT_EQUAL_STRING("Renamed Zone", zone_table[1].name);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('*', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT(1, zone_table[1].cmd[2].if_flag);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
 
 int main(void)
 {
@@ -1528,5 +1598,7 @@ int main(void)
   RUN_TEST(test_zedit_save_keeps_p_targeting_surviving_named_container);
   RUN_TEST(test_redit_delete_updates_open_sedit_rooms_and_save_preserves_zero);
   RUN_TEST(test_zedit_save_preserves_tv_across_room_trigger);
+  RUN_TEST(test_zedit_rejected_s_does_not_skip_object_delete_renumbering);
+  RUN_TEST(test_zedit_header_only_save_preserves_untagged_disabled_star);
   return UNITY_END();
 }
