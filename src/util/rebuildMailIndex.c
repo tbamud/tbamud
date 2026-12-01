@@ -13,7 +13,7 @@
 
 #define READ_SIZE 256
 
-#define FLAG(n) (1 << (n))
+#define FLAG(n) (1U << (n))
 
 /* Standalone: no utils.h here either, so the same two-step stringify.  The
  * header fields below are read out of a 5000-byte line into 33-byte buffers,
@@ -36,7 +36,7 @@ typedef enum _boolean_type {
 
 /* 128-bit flag defines (from utils.h) */
 #define Q_FIELD(x)  ((int) (x) / 32)
-#define Q_BIT(x)    (1 << ((x) % 32))
+#define Q_BIT(x)    (1U << ((x) % 32))
 #define IS_SET_AR(var, bit)       ((var)[Q_FIELD(bit)] & Q_BIT(bit))
 #define SET_BIT_AR(var, bit)      ((var)[Q_FIELD(bit)] |= Q_BIT(bit))
 
@@ -293,27 +293,39 @@ int get_line(FILE *fl, char *buf, size_t bufsize)
   return (lines);
 }
 
+#define FLAG_FIELD_BITS 32
+
 long asciiflag_conv(char *flag)
 {
-  long flags = 0;
-  int is_num = TRUE;
+  unsigned long flags = 0;
+  int is_num = TRUE, bit;
   char *p;
 
   for (p = flag; *p; p++) {
-    if (islower(*p))
-      flags |= 1 << (*p - 'a');
-    else if (isupper(*p))
-      flags |= 1 << (26 + (*p - 'A'));
+    unsigned char ch = (unsigned char)*p;
+
+    if (islower(ch))
+      bit = *p - 'a';
+    else if (isupper(ch))
+      bit = 26 + (*p - 'A');
+    else
+      bit = -1;
+
+    if (bit >= FLAG_FIELD_BITS)
+      fprintf(stderr, "Flag letter '%c' in \"%s\" would be bit %d, past the %d a flag field holds; ignoring it.\n",
+              *p, flag, bit, FLAG_FIELD_BITS);
+    else if (bit >= 0)
+      flags |= 1UL << bit;
 
     /* Allow the first character to be a minus sign */
-    if (!isdigit(*p) && (*p != '-' || p != flag))
+    if (!isdigit(ch) && (*p != '-' || p != flag))
       is_num = FALSE;
   }
 
   if (is_num)
-    flags = atol(flag);
+    return (atol(flag));
 
-  return (flags);
+  return ((long)flags);
 }
 
 int sprintascii(char *out, long bits)
@@ -323,7 +335,7 @@ int sprintascii(char *out, long bits)
   char *flags = "abcdefghijklmnopqrstuvwxyzABCDEF";
 
   for (i = 0; flags[i] != '\0'; i++)
-    if (bits & (1 << i))
+    if ((unsigned long)bits & (1UL << i))
       out[j++] = flags[i];
 
   if (j == 0) /* Didn't write anything. */

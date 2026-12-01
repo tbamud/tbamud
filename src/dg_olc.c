@@ -1582,19 +1582,13 @@ int delete_trigger(trig_rnum rnum, int *stale_refs)
       int dead = 0, on_it = FALSE;
       /* OLC_VAL only names a command while one is being filled in; in the
        * menu it is a leftover. */
-      int editing = (OLC_MODE(dsc) == ZEDIT_COMMAND_TYPE ||
-                     OLC_MODE(dsc) == ZEDIT_IF_FLAG ||
-                     OLC_MODE(dsc) == ZEDIT_ARG1 ||
-                     OLC_MODE(dsc) == ZEDIT_ARG2 ||
-                     OLC_MODE(dsc) == ZEDIT_ARG3 ||
-                     OLC_MODE(dsc) == ZEDIT_SARG1 ||
-                     OLC_MODE(dsc) == ZEDIT_SARG2);
+      int editing = zedit_is_editing_command(OLC_MODE(dsc));
 
       for (cmd_no = 0; OLC_ZONE(dsc)->cmd[cmd_no].command != 'S'; cmd_no++)
         if (OLC_ZONE(dsc)->cmd[cmd_no].command == 'T' &&
             OLC_ZONE(dsc)->cmd[cmd_no].arg2 != NOTHING) {
           if (OLC_ZONE(dsc)->cmd[cmd_no].arg2 == rnum) {
-            OLC_ZONE(dsc)->cmd[cmd_no].command = '*';
+            zedit_disable_command(&OLC_ZONE(dsc)->cmd[cmd_no]);
             dead++;
             if (editing && cmd_no == OLC_VAL(dsc))
               on_it = TRUE;

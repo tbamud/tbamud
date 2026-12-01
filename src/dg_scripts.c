@@ -2188,7 +2188,7 @@ static void process_unset(struct script_data *sc, trig_data *trig, char *cmd)
     return;
   }
 
-  if (!remove_var(&(sc->global_vars), var))
+  if (!sc || !remove_var(&(sc->global_vars), var))
     remove_var(&GET_TRIG_VARS(trig), var);
 }
 
@@ -2224,7 +2224,7 @@ static void process_remote(struct script_data *sc, trig_data *trig, char *cmd)
     if (!str_cmp(vd->name, buf))
       break;
 
-  if (!vd)
+  if (!vd && sc)
     for (vd = sc->global_vars; vd; vd = vd->next)
       if (!str_cmp(vd->name, var) &&
           (vd->context==0 || vd->context==sc->context))
@@ -2424,7 +2424,7 @@ static void process_rdelete(struct script_data *sc, trig_data *trig, char *cmd)
   /* find the global */
   for (vd = sc_remote->global_vars; vd; vd_prev = vd, vd = vd->next)
     if (!str_cmp(vd->name, var) &&
-        (vd->context==0 || vd->context==sc->context))
+        (vd->context==0 || (sc && vd->context==sc->context)))
       break;
 
   if (!vd) return; /* the variable doesn't exist, or is the wrong context */
@@ -2484,7 +2484,8 @@ static void process_context(struct script_data *sc, trig_data *trig, char *cmd)
     return;
   }
 
-  sc->context = atol(var);
+  if (sc)
+    sc->context = atol(var);
 }
 
 static void extract_value(struct script_data *sc, trig_data *trig, char *cmd)
@@ -2556,7 +2557,7 @@ static void dg_letter_value(struct script_data *sc, trig_data *trig, char *cmd)
 
   *junk = string[num-1];
   *(junk+1) = '\0';
-  add_var(&GET_TRIG_VARS(trig), varname, junk, sc->context);
+  add_var(&GET_TRIG_VARS(trig), varname, junk, sc ? sc->context : 0);
 }
 
 /* This is the core driver for scripts.
@@ -2575,6 +2576,29 @@ static void dg_letter_value(struct script_data *sc, trig_data *trig, char *cmd)
  * int mode
      TRIG_NEW     just started from dg_triggers.c
      TRIG_RESTART restarted after a 'wait' */
+static struct script_data *script_of(void *go, int type)
+{
+  switch (type) {
+    case MOB_TRIGGER: return SCRIPT((char_data *) go);
+    case OBJ_TRIGGER: return SCRIPT((obj_data *) go);
+    case WLD_TRIGGER: return SCRIPT((room_data *) go);
+  }
+  return NULL;
+}
+
+/* Check whether the specific entity running this frame was purged or
+ * extracted, rather than relying on the shared global dg_owner_purged flag
+ * which a nested trigger on a different entity can set or clear. */
+static int script_owner_purged(void *go, int type, long owner_id)
+{
+  switch (type) {
+    case MOB_TRIGGER: return DEAD((char_data *) go);
+    case OBJ_TRIGGER: return !has_obj_by_uid_in_lookup_table(owner_id);
+    case WLD_TRIGGER: return FALSE;
+  }
+  return FALSE;
+}
+
 int script_driver(void *go_adress, trig_data *trig, int type, int mode)
 {
   return script_driver_default(go_adress, trig, type, mode, 1);
@@ -2589,6 +2613,7 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
   char cmd[MAX_INPUT_LENGTH], *p;
   struct script_data *sc = 0;
   struct cmdlist_element *temp;
+  struct active_trig_frame trig_frame;
   void *go = NULL;
 
   void obj_command_interpreter(obj_data *obj, char *argument);
@@ -2637,11 +2662,13 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
   }
 
   depth++;
+  push_active_trig(&trig_frame, trig);
 
   if (mode == TRIG_NEW) {
     GET_TRIG_DEPTH(trig) = 1;
     GET_TRIG_LOOPS(trig) = 0;
-    sc->context = 0;
+    if (sc)
+      sc->context = 0;
   }
 
   dg_owner_purged = 0;
@@ -2705,8 +2732,14 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         GET_TRIG_LOOPS(trig)++;
         if (cl->loops == 30) {
           cl->loops = 0;
+          if (trig->purged) {
+            script_log("Trigger: %s, VNum %d. wait ignored on detached trigger.",
+                       GET_TRIG_NAME(trig), GET_TRIG_VNUM(trig));
+            break;
+          }
           process_wait(go, trig, type, "wait 1", cl);
-           depth--;
+          pop_active_trig(&trig_frame);
+          depth--;
           return ret_val;
         }
           if (GET_TRIG_LOOPS(trig) >= 100) {
@@ -2744,14 +2777,26 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
       else if (!strn_cmp(cmd, "halt", 4))
         break;
 
-      else if (!strn_cmp(cmd, "dg_cast ", 8))
+      else if (!strn_cmp(cmd, "dg_cast ", 8)) {
+        long owner_id = (type == OBJ_TRIGGER) ? obj_script_id((obj_data *) go) : 0;
         do_dg_cast(go, sc, trig, type, cmd);
+        if (script_owner_purged(go, type, owner_id)) {
+          if (type == OBJ_TRIGGER)
+            *(obj_data **)go_adress = NULL;
+          break;
+        }
+        sc = script_of(go, type);
+      }
 
-      else if (!strn_cmp(cmd, "dg_affect ", 10))
+      else if (!strn_cmp(cmd, "dg_affect ", 10)) {
         do_dg_affect(go, sc, trig, type, cmd);
+        sc = script_of(go, type);
+      }
 
-      else if (!strn_cmp(cmd, "global ", 7))
-        process_global(sc, trig, cmd, sc->context);
+      else if (!strn_cmp(cmd, "global ", 7)) {
+        if (sc)
+          process_global(sc, trig, cmd, sc->context);
+      }
 
       else if (!strn_cmp(cmd, "context ", 8))
         process_context(sc, trig, cmd);
@@ -2772,18 +2817,29 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         process_unset(sc, trig, cmd);
 
       else if (!strn_cmp(cmd, "wait ", 5)) {
+        if (trig->purged) {
+          script_log("Trigger: %s, VNum %d. wait ignored on detached trigger.",
+                     GET_TRIG_NAME(trig), GET_TRIG_VNUM(trig));
+          break;
+        }
         process_wait(go, trig, type, cmd, cl);
+        pop_active_trig(&trig_frame);
         depth--;
         return ret_val;
       }
 
-      else if (!strn_cmp(cmd, "attach ", 7))
+      else if (!strn_cmp(cmd, "attach ", 7)) {
         process_attach(go, sc, trig, type, cmd);
+        sc = script_of(go, type);
+      }
 
-      else if (!strn_cmp(cmd, "detach ", 7))
+      else if (!strn_cmp(cmd, "detach ", 7)) {
         process_detach(go, sc, trig, type, cmd);
+        sc = script_of(go, type);
+      }
 
       else {
+        long owner_id = (type == OBJ_TRIGGER) ? obj_script_id((obj_data *) go) : 0;
         switch (type) {
           case MOB_TRIGGER:
             if (!script_command_interpreter((char_data *) go, cmd))
@@ -2796,25 +2852,29 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
             wld_command_interpreter((struct room_data *) go, cmd);
             break;
         }
-        if (dg_owner_purged) {
-          depth--;
+        if (script_owner_purged(go, type, owner_id)) {
           if (type == OBJ_TRIGGER)
             *(obj_data **)go_adress = NULL;
-          return ret_val;
+          break;
         }
+        sc = script_of(go, type);
       }
     }
   }
 
-  switch (type) { /* the script may have been detached */
-    case MOB_TRIGGER:    sc = SCRIPT((char_data *) go);           break;
-    case OBJ_TRIGGER:    sc = SCRIPT((obj_data *) go);            break;
-    case WLD_TRIGGER:    sc = SCRIPT((room_data *) go);    break;
+  pop_active_trig(&trig_frame);
+  if (trig->purged) {
+    if (!trig_is_active(trig))
+      free_trigger(trig);
+  } else {
+    free_varlist(GET_TRIG_VARS(trig));
+    GET_TRIG_VARS(trig) = NULL;
+    /* Keep depth non-zero on dead NPCs until end-of-pulse extraction so the
+     * same trigger cannot re-fire in the same pulse, while still resetting
+     * retained player triggers across menu re-entry. */
+    if (type != MOB_TRIGGER || !IS_NPC((char_data *) go) || !DEAD((char_data *) go))
+      GET_TRIG_DEPTH(trig) = 0;
   }
-  if (sc)
-  free_varlist(GET_TRIG_VARS(trig));
-  GET_TRIG_VARS(trig) = NULL;
-  GET_TRIG_DEPTH(trig) = 0;
 
   depth--;
   return ret_val;
