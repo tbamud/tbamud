@@ -381,12 +381,15 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         ${MUD_SRCDIR}/genobj.c
         ${MUD_SRCDIR}/genwld.c
         ${MUD_SRCDIR}/genzon.c
+        ${MUD_SRCDIR}/genshp.c
         ${MUD_SRCDIR}/oasis.c
         ${MUD_SRCDIR}/oasis_delete.c
         ${MUD_SRCDIR}/dg_handler.c
         ${MUD_SRCDIR}/medit.c
         ${MUD_SRCDIR}/oedit.c
         ${MUD_SRCDIR}/redit.c
+        ${MUD_SRCDIR}/sedit.c
+        ${MUD_SRCDIR}/zedit.c
         ${CMAKE_CURRENT_SOURCE_DIR}/test_world_editor_delete.c
     )
     target_include_directories(test_world_editor_delete PRIVATE ${TEST_INCLUDES})
