@@ -25,6 +25,7 @@
 
 /* local functions */
 static int start_change_command(struct descriptor_data *d, int pos);
+static void zedit_setup(struct descriptor_data *d, int room_num);
 static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum bottom, room_vnum top);
 static void zedit_save_internally(struct descriptor_data *d);
 static int zedit_save_to_disk(int zone_num);
@@ -197,36 +198,10 @@ ACMD(do_oasis_zedit)
     GET_NAME(ch), zone_table[OLC_ZNUM(d)].number, GET_OLC_ZONE(ch));
 }
 
-static int zedit_obj_list_contains(const int *objs, int count, int rnum)
-{
-  int i;
-
-  for (i = 0; i < count; i++)
-    if (objs[i] == rnum)
-      return TRUE;
-  return FALSE;
-}
-
-static void zedit_obj_list_add(int **objs, int *count, int *cap, int rnum)
-{
-  if (zedit_obj_list_contains(*objs, *count, rnum))
-    return;
-  if (*count >= *cap) {
-    *cap = (*cap == 0) ? 8 : (*cap * 2);
-    RECREATE(*objs, int, *cap);
-  }
-  (*objs)[(*count)++] = rnum;
-}
-
-void zedit_setup(struct descriptor_data *d, int room_num)
+static void zedit_setup(struct descriptor_data *d, int room_num)
 {
   struct zone_data *zone;
   int subcmd = 0, count = 0, cmd_room = NOWHERE, i;
-  mob_rnum cur_mob = NOBODY, cur_tmob = NOBODY, cur_tobj_mob = NOBODY;
-  room_rnum cur_mob_room = NOWHERE, cur_tmob_room = NOWHERE,
-            cur_tobj_mob_room = NOWHERE, cur_tobj_room = NOWHERE;
-  obj_rnum cur_tobj = NOTHING;
-  int *ext_ge_objs = NULL, num_ext_ge = 0, cap_ext_ge = 0;
 
   /* Allocate one scratch zone structure. */
   CREATE(zone, struct zone_data, 1);
@@ -253,114 +228,28 @@ void zedit_setup(struct descriptor_data *d, int room_num)
   CREATE(zone->cmd, struct reset_com, 1);
   zone->cmd[0].command = 'S';
 
-  /* Add all entries in zone_table that relate to this room, tracking the live
-   * owner registers from reset_zone() so commands pulled into this room's
-   * draft whose live owner is in another room remember that owner if it is
-   * later deleted or renumbered. */
+  /* Add all entries in zone_table that relate to this room. */
   while (ZCMD(OLC_ZNUM(d), subcmd).command != 'S') {
-    struct reset_com entry = ZCMD(OLC_ZNUM(d), subcmd);
-    entry.orig_cmd = '\0';
-    entry.owner_type = '\0';
-    entry.owner_rnum = 0;
-
-    switch (entry.command) {
+    switch (ZCMD(OLC_ZNUM(d), subcmd).command) {
     case 'M':
-      cmd_room = entry.arg3;
-      cur_mob = (mob_rnum)entry.arg1;
-      cur_mob_room = (room_rnum)entry.arg3;
-      cur_tmob = cur_mob;
-      cur_tmob_room = cur_mob_room;
-      cur_tobj_mob = NOBODY;
-      cur_tobj_mob_room = NOWHERE;
-      cur_tobj = NOTHING;
-      cur_tobj_room = NOWHERE;
-      num_ext_ge = 0;
-      break;
     case 'O':
-      cmd_room = entry.arg3;
-      cur_tmob = NOBODY;
-      cur_tmob_room = NOWHERE;
-      cur_tobj_mob = NOBODY;
-      cur_tobj_mob_room = NOWHERE;
-      cur_tobj = (obj_rnum)entry.arg1;
-      cur_tobj_room = (room_rnum)entry.arg3;
-      num_ext_ge = 0;
-      break;
-    case 'G':
-    case 'E':
-      cur_tmob = NOBODY;
-      cur_tmob_room = NOWHERE;
-      cur_tobj_mob = cur_mob;
-      cur_tobj_mob_room = cur_mob_room;
-      cur_tobj = NOTHING;
-      cur_tobj_room = NOWHERE;
-      if (cur_mob != NOBODY && cur_mob_room != (room_rnum)room_num) {
-        entry.owner_type = 'M';
-        entry.owner_rnum = cur_mob;
-        zedit_obj_list_add(&ext_ge_objs, &num_ext_ge, &cap_ext_ge, entry.arg1);
-      } else {
-        num_ext_ge = 0;
-      }
-      break;
-    case 'P':
-      cur_tmob = NOBODY;
-      cur_tmob_room = NOWHERE;
-      if (entry.if_flag && cur_mob != NOBODY &&
-          cur_mob_room != (room_rnum)room_num &&
-          zedit_obj_list_contains(ext_ge_objs, num_ext_ge, entry.arg3)) {
-        entry.owner_type = 'M';
-        entry.owner_rnum = cur_mob;
-        cur_tobj_mob = cur_mob;
-        cur_tobj_mob_room = cur_mob_room;
-        cur_tobj = NOTHING;
-        cur_tobj_room = NOWHERE;
-        zedit_obj_list_add(&ext_ge_objs, &num_ext_ge, &cap_ext_ge, entry.arg1);
-      } else {
-        cur_tobj_mob = NOBODY;
-        cur_tobj_mob_room = NOWHERE;
-        cur_tobj = (obj_rnum)entry.arg1;
-        cur_tobj_room = (room_rnum)cmd_room;
-        num_ext_ge = 0;
-      }
-      break;
     case 'T':
     case 'V':
-      cmd_room = entry.arg3;
-      if (entry.arg1 == MOB_TRIGGER && cur_tmob != NOBODY &&
-          cur_tmob_room != (room_rnum)room_num) {
-        entry.owner_type = 'M';
-        entry.owner_rnum = cur_tmob;
-      } else if (entry.arg1 == OBJ_TRIGGER) {
-        if (cur_tobj_mob != NOBODY && cur_tobj_mob_room != (room_rnum)room_num) {
-          entry.owner_type = 'M';
-          entry.owner_rnum = cur_tobj_mob;
-        } else if (cur_tobj != NOTHING && cur_tobj_room != (room_rnum)room_num) {
-          entry.owner_type = 'O';
-          entry.owner_rnum = cur_tobj;
-        }
-      }
+      cmd_room = ZCMD(OLC_ZNUM(d), subcmd).arg3;
       break;
     case 'D':
     case 'R':
-      cmd_room = entry.arg1;
-      cur_tmob = NOBODY;
-      cur_tmob_room = NOWHERE;
-      cur_tobj_mob = NOBODY;
-      cur_tobj_mob_room = NOWHERE;
-      cur_tobj = NOTHING;
-      cur_tobj_room = NOWHERE;
-      num_ext_ge = 0;
+      cmd_room = ZCMD(OLC_ZNUM(d), subcmd).arg1;
       break;
     default:
       break;
     }
     if (cmd_room == room_num) {
-      add_cmd_to_list(&(zone->cmd), &entry, count);
+      add_cmd_to_list(&(zone->cmd), &ZCMD(OLC_ZNUM(d), subcmd), count);
       count++;
     }
     subcmd++;
   }
-  free(ext_ge_objs);
 
   OLC_ZONE(d) = zone;
   /*
@@ -413,41 +302,13 @@ static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum 
                               "written; see the syslog.\r\n");
 }
 
-/* Return TRUE if any of the first count saved commands in cmds loaded object
- * obj_rnum (via O, G, E, or P), so a subsequent P targeting arg3 == obj_rnum
- * still has its named container in this room even when the container was
- * supplied by a mobile's G/E or an unrelated O was deleted. */
-static int zedit_room_loads_object(const struct reset_com *cmds, int count,
-                                   int obj_rnum)
-{
-  int i;
-
-  for (i = 0; i < count; i++) {
-    switch (cmds[i].command) {
-    case 'O':
-    case 'G':
-    case 'E':
-    case 'P':
-      if (cmds[i].arg1 == obj_rnum)
-        return TRUE;
-      break;
-    default:
-      break;
-    }
-  }
-  return FALSE;
-}
-
 /* Save all the information in the player's temporary buffer back into
  * the current zone table. */
 static void zedit_save_internally(struct descriptor_data *d)
 {
   int	mobloaded = FALSE,
 	objloaded = FALSE,
-	tmob_valid = FALSE,
-	tobj_valid = FALSE,
 	subcmd, pos, i;
-  int *del_containers = NULL, num_del = 0, cap_del = 0;
   room_rnum room_num = real_room(OLC_NUM(d));
 
   if (room_num == NOWHERE) {
@@ -470,68 +331,21 @@ static void zedit_save_internally(struct descriptor_data *d)
       /* Possible fail cases. */
       case 'G':
       case 'E':
-        if (mobloaded) {
-          tmob_valid = FALSE;
-          tobj_valid = TRUE;
-          num_del = 0;
+        if (mobloaded)
           break;
-        }
         write_to_output(d, "Equip/Give command not saved since no mob was loaded first.\r\n");
-        zedit_obj_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
-        tmob_valid = FALSE;
-        tobj_valid = FALSE;
         continue;
       case 'P':
-        if (MYCMD.if_flag &&
-            zedit_obj_list_contains(del_containers, num_del, MYCMD.arg3)) {
-          write_to_output(d, "Put command not saved since its container load was removed.\r\n");
-          zedit_obj_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
-          tmob_valid = FALSE;
-          tobj_valid = FALSE;
-          continue;
-        }
-        if (objloaded ||
-            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3)) {
-          tmob_valid = FALSE;
-          tobj_valid = TRUE;
-          num_del = 0;
+        if (objloaded)
           break;
-        }
         write_to_output(d, "Put command not saved since another object was not loaded first.\r\n");
-        tmob_valid = FALSE;
-        tobj_valid = FALSE;
         continue;
-      case 'T':
-      case 'V':
-        /* Mobile- and object-targeted T/V attach to reset_zone()'s tmob/tobj.
-         * If the load that supplied that target was deleted, drop the T/V so
-         * it cannot silently move onto an earlier mobile or object.
-         * Room-targeted T/V (WLD_TRIGGER) leave reset_zone()'s mob, tmob, and
-         * tobj untouched, so preserve loader/target state across them. */
-        if (MYCMD.arg1 == MOB_TRIGGER) {
-          if (!tmob_valid) {
-            write_to_output(d, "Mobile trigger/variable command not saved since no mob was loaded first.\r\n");
-            continue;
-          }
-        } else if (MYCMD.arg1 == OBJ_TRIGGER) {
-          if (!tobj_valid) {
-            write_to_output(d, "Object trigger/variable command not saved since no object was loaded first.\r\n");
-            continue;
-          }
-        }
-        break;
       /* Pass cases. */
       case 'M':
         mobloaded = TRUE;
-        tmob_valid = TRUE;
-        tobj_valid = FALSE;
-        num_del = 0;
         break;
       case 'O':
         objloaded = TRUE;
-        tmob_valid = FALSE;
-        tobj_valid = TRUE;
-        num_del = 0;
         break;
       case '*':
         /* Disabled placeholders stay in OLC_ZONE(d)->cmd so the OLC_VAL cursor
@@ -539,51 +353,27 @@ static void zedit_save_internally(struct descriptor_data *d)
          * zone_table: reset_zone() sets last_cmd = 0 on '*', which would skip
          * every subsequent if_flag command until reboot.
          *
-         * Removing G/E/P/O does not remove an earlier mob or named container
-         * (any P whose own container arg3 was deleted is already disabled by
-         * oedit_renumber_open_editors()), so keep mobloaded/objloaded for
-         * surviving siblings while clearing tmob_valid/tobj_valid so a
-         * following T/V cannot attach to an earlier mob or object.  Removing M
-         * clears mobloaded and target state so orphaned G/E/T/V cannot latch
-         * onto an earlier mob. */
-        if (MYCMD.orig_cmd == 'G' || MYCMD.orig_cmd == 'E') {
-          zedit_obj_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
-          tmob_valid = FALSE;
-          tobj_valid = FALSE;
-        } else if (MYCMD.orig_cmd == 'P' || MYCMD.orig_cmd == 'O') {
-          tmob_valid = FALSE;
-          tobj_valid = FALSE;
-        } else if (MYCMD.orig_cmd == 'M') {
+         * Removing a subordinate G/E/P does not remove the mob or container
+         * ahead of it, so surviving siblings keep their loader state.
+         * Removing M/O (or any other / boot-disabled '*') clears the matching
+         * state so orphaned G/E/P cannot latch onto an earlier mob or obj. */
+        if (MYCMD.orig_cmd == 'G' || MYCMD.orig_cmd == 'E' ||
+            MYCMD.orig_cmd == 'P' || MYCMD.orig_cmd == 'O')
+          ;
+        else if (MYCMD.orig_cmd == 'M')
           mobloaded = FALSE;
-          tmob_valid = FALSE;
-          tobj_valid = FALSE;
-          num_del = 0;
-        } else if (MYCMD.orig_cmd == 'T' || MYCMD.orig_cmd == 'V') {
-          /* Removing a T/V leaves the preceding active mob/object intact. */
-        } else {
+        else
           mobloaded = objloaded = FALSE;
-          tmob_valid = tobj_valid = FALSE;
-          num_del = 0;
-        }
         continue;
       default:
         mobloaded = objloaded = FALSE;
-        tmob_valid = tobj_valid = FALSE;
-        num_del = 0;
         break;
     }
     /* The insert position must count only the commands actually written:
-     * a skipped command above leaves subcmd running ahead of the list,
-     * and add_cmd_to_list() silently discards anything past the end. */
-    {
-      struct reset_com saved = MYCMD;
-      saved.orig_cmd = '\0';
-      saved.owner_type = '\0';
-      saved.owner_rnum = 0;
-      add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &saved, pos++);
-    }
+     * a skipped 'G'/'E'/'P' or '*' above leaves subcmd running ahead of the
+     * list, and add_cmd_to_list() silently discards anything past the end. */
+    add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &MYCMD, pos++);
   }
-  free(del_containers);
 
   /* Finally, if zone headers have been changed, copy over */
   if (OLC_ZONE(d)->number) {
@@ -1184,35 +974,23 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 
 /*-------------------------------------------------------------------*/
   case ZEDIT_COMMAND_TYPE:
-    /* Parse the input for which type of command this is, and goto next quiz.
-     * Validate the candidate before mutating the row so rejected input (such
-     * as 'S', the list terminator) cannot truncate or corrupt the draft. */
-    {
-      char cmd = toupper(*arg);
-
-      if (!cmd || (strchr("MOPEDGRTV", cmd) == NULL)) {
-        write_to_output(d, "Invalid choice, try again : ");
-      } else {
-        OLC_CMD(d).command = cmd;
-        OLC_CMD(d).orig_cmd = '\0';
-        OLC_CMD(d).owner_type = '\0';
-        OLC_CMD(d).owner_rnum = 0;
-        free(OLC_CMD(d).sarg1);
-        OLC_CMD(d).sarg1 = NULL;
-        free(OLC_CMD(d).sarg2);
-        OLC_CMD(d).sarg2 = NULL;
-        if (OLC_VAL(d)) {	/* If there was a previous command. */
-          if (OLC_CMD(d).command == 'T' || OLC_CMD(d).command == 'V') {
-            OLC_CMD(d).if_flag = 1;
-            zedit_disp_arg1(d);
-          } else {
-            write_to_output(d, "Is this command dependent on the success of the previous one? (y/n)\r\n");
-            OLC_MODE(d) = ZEDIT_IF_FLAG;
-          }
-        } else {	/* 'if-flag' not appropriate. */
-          OLC_CMD(d).if_flag = 0;
+    /* Parse the input for which type of command this is, and goto next quiz. */
+    OLC_CMD(d).command = toupper(*arg);
+    OLC_CMD(d).orig_cmd = '\0';
+    if (!OLC_CMD(d).command || (strchr("MOPEDGRTV", OLC_CMD(d).command) == NULL)) {
+      write_to_output(d, "Invalid choice, try again : ");
+    } else {
+      if (OLC_VAL(d)) {	/* If there was a previous command. */
+        if (OLC_CMD(d).command == 'T' || OLC_CMD(d).command == 'V') {
+          OLC_CMD(d).if_flag = 1;
           zedit_disp_arg1(d);
+        } else {
+	  write_to_output(d, "Is this command dependent on the success of the previous one? (y/n)\r\n");
+	  OLC_MODE(d) = ZEDIT_IF_FLAG;
         }
+      } else {	/* 'if-flag' not appropriate. */
+	OLC_CMD(d).if_flag = 0;
+	zedit_disp_arg1(d);
       }
     }
     break;
@@ -1399,7 +1177,6 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 /*-------------------------------------------------------------------*/
   case ZEDIT_SARG1:
     if (strlen(arg)) {
-      free(OLC_CMD(d).sarg1);
       OLC_CMD(d).sarg1 = strdup(arg);
       OLC_MODE(d) = ZEDIT_SARG2;
       write_to_output(d, "Enter the global value : ");
@@ -1410,7 +1187,6 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 /*-------------------------------------------------------------------*/
   case ZEDIT_SARG2:
     if (strlen(arg)) {
-      free(OLC_CMD(d).sarg2);
       OLC_CMD(d).sarg2 = strdup(arg);
       zedit_disp_menu(d);
     } else

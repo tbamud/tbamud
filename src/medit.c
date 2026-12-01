@@ -325,15 +325,11 @@ void medit_save_internally(struct descriptor_data *d)
 
   /* Update other people in zedit too. From: C.Raehl 4/27/99 */
   for (dsc = descriptor_list; dsc; dsc = dsc->next)
-    if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd)
-      for (i = 0; OLC_ZONE(dsc)->cmd[i].command != 'S'; i++) {
-        if (OLC_ZONE(dsc)->cmd[i].command == 'M' &&
-            OLC_ZONE(dsc)->cmd[i].arg1 >= new_rnum)
-          OLC_ZONE(dsc)->cmd[i].arg1++;
-        if (OLC_ZONE(dsc)->cmd[i].owner_type == 'M' &&
-            OLC_ZONE(dsc)->cmd[i].owner_rnum >= new_rnum)
-          OLC_ZONE(dsc)->cmd[i].owner_rnum++;
-      }
+    if (STATE(dsc) == CON_ZEDIT)
+      for (i = 0; OLC_ZONE(dsc)->cmd[i].command != 'S'; i++)
+        if (OLC_ZONE(dsc)->cmd[i].command == 'M')
+          if (OLC_ZONE(dsc)->cmd[i].arg1 >= new_rnum)
+            OLC_ZONE(dsc)->cmd[i].arg1++;
 }
 
 /* Menu functions
@@ -605,14 +601,6 @@ static void medit_renumber_open_editors(struct descriptor_data *d,
               on_it = TRUE;
           } else if (cmd->arg1 > (int)drnum)
             cmd->arg1--;
-        } else if (cmd->command != '*' && cmd->owner_type == 'M') {
-          if (cmd->owner_rnum == drnum) {
-            zedit_disable_command(cmd);
-            dead++;
-            if (on_cmd)
-              on_it = TRUE;
-          } else if (cmd->owner_rnum > drnum)
-            cmd->owner_rnum--;
         }
       }
 

@@ -292,8 +292,8 @@ void oedit_save_internally(struct descriptor_data *d)
 
   /* Update other people in zedit too. From: C.Raehl 4/27/99 */
   for (dsc = descriptor_list; dsc; dsc = dsc->next)
-    if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd)
-      for (i = 0; OLC_ZONE(dsc)->cmd[i].command != 'S'; i++) {
+    if (STATE(dsc) == CON_ZEDIT)
+      for (i = 0; OLC_ZONE(dsc)->cmd[i].command != 'S'; i++)
         switch (OLC_ZONE(dsc)->cmd[i].command) {
           case 'P':
             OLC_ZONE(dsc)->cmd[i].arg3 += (OLC_ZONE(dsc)->cmd[i].arg3 >= robj_num);
@@ -307,12 +307,8 @@ void oedit_save_internally(struct descriptor_data *d)
             OLC_ZONE(dsc)->cmd[i].arg2 += (OLC_ZONE(dsc)->cmd[i].arg2 >= robj_num);
             break;
           default:
-            break;
+          break;
         }
-        if (OLC_ZONE(dsc)->cmd[i].owner_type == 'O' &&
-            OLC_ZONE(dsc)->cmd[i].owner_rnum >= robj_num)
-          OLC_ZONE(dsc)->cmd[i].owner_rnum++;
-      }
 }
 
 static int oedit_save_to_disk(int zone_num)
@@ -822,15 +818,6 @@ static void oedit_renumber_open_editors(struct descriptor_data *d,
           }
           break;
         default:
-          if (cmd->command != '*' && cmd->owner_type == 'O') {
-            if (cmd->owner_rnum == drnum) {
-              zedit_disable_command(cmd);
-              dead++;
-              if (on_cmd)
-                on_it = TRUE;
-            } else if (cmd->owner_rnum > drnum)
-              cmd->owner_rnum--;
-          }
           break;
         }
       }
