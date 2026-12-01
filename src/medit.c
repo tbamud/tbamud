@@ -235,6 +235,10 @@ void medit_setup_existing(struct descriptor_data *d, int rmob_num)
 
   copy_mobile(mob, mob_proto + rmob_num);
 
+  /* Preserve the edited mobile's own prototype rnum (or NOBODY for a new
+   * mobile) rather than the copied source mobile's rnum. */
+  GET_MOB_RNUM(mob) = real_mobile(OLC_NUM(d));
+
   OLC_MOB(d) = mob;
   OLC_ITEM_TYPE(d) = MOB_TRIGGER;
   dg_olc_script_copy(d);

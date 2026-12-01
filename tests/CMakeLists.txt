@@ -12,8 +12,6 @@
 
 cmake_minimum_required(VERSION 3.12)
 
-enable_testing()
-
 # ---------------------------------------------------------------------------
 # Common settings shared by all test targets
 # ---------------------------------------------------------------------------
@@ -247,6 +245,23 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_display APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
 
+    # test_exp_gain.c includes fight.c to reach solo_gain/perform_group_gain/group_gain,
+    # with section GC to drop unrelated combat, limits, and quest code.
+    add_mud_test(test_exp_gain
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/limits.c
+        ${MUD_SRCDIR}/quest.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_exp_gain.c
+    )
+    target_compile_options(test_exp_gain PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_exp_gain APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_exp_gain APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+
     # Exercises detaching triggers while script_driver_default() or
     # dg_triggers.c walks them; section GC drops unrelated commands/getters.
     add_mud_test(test_dg_detach
@@ -383,7 +398,42 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     endif()
     add_test(NAME test_world_editor_delete COMMAND test_world_editor_delete)
 
+    add_executable(test_redit_save_drafts
+        ${UNITY_SRC}
+        ${STUBS_SRC}
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/redit.c
+        ${MUD_SRCDIR}/genwld.c
+        ${MUD_SRCDIR}/genzon.c
+        ${MUD_SRCDIR}/genolc.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_redit_save_drafts.c
+    )
+    target_include_directories(test_redit_save_drafts PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_redit_save_drafts PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_redit_save_drafts APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_redit_save_drafts APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    add_test(NAME test_redit_save_drafts COMMAND test_redit_save_drafts)
+
     if(UNIX)
+        add_mud_test(test_trigger_save
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/dg_olc.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_trigger_save.c
+        )
+        target_compile_options(test_trigger_save PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_trigger_save APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_trigger_save APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
         add_mud_test(test_house_save
             ${MUD_SRCDIR}/utils.c
             ${MUD_SRCDIR}/random.c
@@ -418,6 +468,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
             set_property(TARGET test_mail APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
         endif()
 
+        # test_boards.c includes boards.c to reach board state and wrap write/install
+        # calls, with section GC to discard unrelated genolc code.
+        add_mud_test(test_boards
+            ${MUD_SRCDIR}/utils.c
+            ${MUD_SRCDIR}/random.c
+            ${MUD_SRCDIR}/genolc.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_boards.c
+        )
+        target_compile_options(test_boards PRIVATE -ffunction-sections -fdata-sections)
+        if(APPLE)
+            set_property(TARGET test_boards APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+        else()
+            set_property(TARGET test_boards APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+        endif()
+
         # test_objsave.c includes objsave.c to reach Crash_cryosave() and wrap
         # genolc_install_file(), with section GC to discard unrelated genolc code.
         add_mud_test(test_objsave
@@ -433,11 +498,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
             set_property(TARGET test_objsave APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
         endif()
 
+        # test_players.c includes players.c to wrap write/flush/close/install calls,
+        # with section GC to discard unrelated genolc/players code.
         add_mud_test(test_players
             ${MUD_SRCDIR}/utils.c
             ${MUD_SRCDIR}/random.c
             ${MUD_SRCDIR}/genolc.c
-            ${MUD_SRCDIR}/players.c
             ${CMAKE_CURRENT_SOURCE_DIR}/test_players.c
         )
         target_compile_options(test_players PRIVATE -ffunction-sections -fdata-sections)
@@ -447,4 +513,19 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
             set_property(TARGET test_players APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
         endif()
     endif()
+endif()
+
+# Run every suite from a build-owned working directory so it stays valid even
+# if disposable test-results/ reports are cleared without reconfiguring.
+# The game opens its log/ topic files as ../log/<name>, relative to lib/; from
+# tests/ in an in-source build that is the game's own log/ directory, and the
+# suites' deliberate SYSERRs, OLC messages, and test deaths would land in the
+# real logs.  From CMakeFiles/test-run/, ../log/ names CMakeFiles/log/, which
+# does not exist, and the game skips a topic file it cannot open.
+# Keep this block last in the file, after every add_test() call.
+get_property(MUD_TESTS DIRECTORY PROPERTY TESTS)
+if(MUD_TESTS)
+    set(TEST_RUN_DIR "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/test-run")
+    file(MAKE_DIRECTORY "${TEST_RUN_DIR}")
+    set_tests_properties(${MUD_TESTS} PROPERTIES WORKING_DIRECTORY "${TEST_RUN_DIR}")
 endif()
