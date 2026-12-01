@@ -295,8 +295,8 @@ void redit_save_internally(struct descriptor_data *d)
    * bake "0 0 -1" into the world file.  Drop the ones the builder never
    * filled in.  An exit with a description, a keyword, a key or door flags is
    * kept even when it leads nowhere: that is the idiom for a direction you can
-   * look at but not walk through, or an exit whose builder configured the key
-   * before filling in the destination.
+   * look at but not walk through, and a key is kept unless it is 0 or NOTHING,
+   * the two "no key" values in world files.
    *
    * The fields are tested with exit_field_unset() rather than against NULL,
    * because opening the keyword prompt and pressing return does not leave a
@@ -308,7 +308,7 @@ void redit_save_internally(struct descriptor_data *d)
     struct room_direction_data *exit = OLC_ROOM(d)->dir_option[j];
 
     if (exit && exit->to_room == NOWHERE && exit->exit_info == 0 &&
-        exit->key == NOTHING &&
+        (exit->key == NOTHING || exit->key == 0) &&
         exit_field_unset(exit->keyword) &&
         exit_field_unset(exit->general_description)) {
       /* Now that a dropped exit can carry strings, they go with it. */
@@ -434,7 +434,6 @@ static void redit_disp_exit_menu(struct descriptor_data *d)
   if (OLC_EXIT(d) == NULL) {
     CREATE(OLC_EXIT(d), struct room_direction_data, 1);
     OLC_EXIT(d)->to_room = NOWHERE;
-    OLC_EXIT(d)->key = NOTHING;
   }
   
   /* Weird door handling! */

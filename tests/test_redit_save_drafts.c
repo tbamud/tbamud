@@ -625,7 +625,8 @@ static void test_redit_save_preserves_exit_key_and_prunes_blank_exit(void)
   ne_exit->key = 3010;
   draft_room->dir_option[NORTHEAST] = ne_exit;
 
-  /* Exit with key vnum 0 configured must also be preserved (0 != NOTHING). */
+  /* A key-0 exit with no door flags, destination, or strings is the loader's
+   * form of a blank "0 0 -1" block and must be pruned. */
   CREATE(n_exit, struct room_direction_data, 1);
   n_exit->to_room = NOWHERE;
   n_exit->key = 0;
@@ -653,8 +654,7 @@ static void test_redit_save_preserves_exit_key_and_prunes_blank_exit(void)
   TEST_ASSERT_NOT_NULL(world[saved_rnum].dir_option[NORTHEAST]);
   TEST_ASSERT_EQUAL_UINT16(3010, world[saved_rnum].dir_option[NORTHEAST]->key);
   TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[saved_rnum].dir_option[NORTHEAST]->to_room);
-  TEST_ASSERT_NOT_NULL(world[saved_rnum].dir_option[NORTH]);
-  TEST_ASSERT_EQUAL_UINT16(0, world[saved_rnum].dir_option[NORTH]->key);
+  TEST_ASSERT_NULL(world[saved_rnum].dir_option[NORTH]);
   TEST_ASSERT_NULL(world[saved_rnum].dir_option[EAST]);
 
   free_room(draft_room);
