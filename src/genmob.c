@@ -141,6 +141,27 @@ static void extract_mobile_all(mob_vnum vnum)
   }
 }
 
+static int del_obj_list_contains(const int *objs, int count, int rnum)
+{
+  int i;
+
+  for (i = 0; i < count; i++)
+    if (objs[i] == rnum)
+      return TRUE;
+  return FALSE;
+}
+
+static void del_obj_list_add(int **objs, int *count, int *cap, int rnum)
+{
+  if (del_obj_list_contains(*objs, *count, rnum))
+    return;
+  if (*count >= *cap) {
+    *cap = (*cap == 0) ? 8 : (*cap * 2);
+    RECREATE(*objs, int, *cap);
+  }
+  (*objs)[(*count)++] = rnum;
+}
+
 int delete_mobile(mob_rnum refpt)
 {
   struct char_data *live_mob;
@@ -208,28 +229,39 @@ int delete_mobile(mob_rnum refpt)
           int scan = cmd_no;
           int tmob_owner = TRUE;
           int tobj_owner = FALSE;
+          int *del_containers = NULL, num_del = 0, cap_del = 0;
 
           delete_zone_command(&zone_table[zone], cmd_no);
           zone_touched = TRUE;
 
-          /* Remove dependent G/E and mobile/item T/V commands while their
-           * owner is still known; otherwise they slide behind whatever
-           * earlier mobile precedes this slot (even in another room) and
-           * survive remove_room_zone_commands() on zedit save.
+          /* Remove dependent G/E, conditional P targeting containers supplied
+           * by those removed G/E loads, and mobile/item T/V commands while
+           * their owner is still known; otherwise they slide behind whatever
+           * earlier mobile or ground container precedes this slot.
            *
            * Mirror reset_zone()'s three registers: mob stays on the deleted
            * mobile across intervening O/P/D/R/T/V/'*' until the next M, so
            * keep scanning past surviving ground loads (e.g. stock zone 292)
            * to remove any G/E that still targeted this mobile.  tmob clears
            * on O/P/G/E/D/R; tobj belongs to us only right after a deleted
-           * G/E and clears on surviving O/P/D/R.  T/V and '*' leave all
-           * three registers unchanged. */
+           * G/E or dependent P and clears on surviving O/P/D/R.  T/V and '*'
+           * leave all three registers unchanged. */
           while (ZCMD(zone, scan).command != 'S') {
             char next_cmd = ZCMD(zone, scan).command;
 
             if (next_cmd == 'M') {
               break;
             } else if (next_cmd == 'G' || next_cmd == 'E') {
+              del_obj_list_add(&del_containers, &num_del, &cap_del,
+                               ZCMD(zone, scan).arg1);
+              delete_zone_command(&zone_table[zone], scan);
+              tmob_owner = FALSE;
+              tobj_owner = TRUE;
+            } else if (next_cmd == 'P' && ZCMD(zone, scan).if_flag &&
+                       del_obj_list_contains(del_containers, num_del,
+                                             ZCMD(zone, scan).arg3)) {
+              del_obj_list_add(&del_containers, &num_del, &cap_del,
+                               ZCMD(zone, scan).arg1);
               delete_zone_command(&zone_table[zone], scan);
               tmob_owner = FALSE;
               tobj_owner = TRUE;
@@ -241,11 +273,13 @@ int delete_mobile(mob_rnum refpt)
                        next_cmd == 'D' || next_cmd == 'R') {
               tmob_owner = FALSE;
               tobj_owner = FALSE;
+              num_del = 0;
               scan++;
             } else {
               scan++;
             }
           }
+          free(del_containers);
 
           /* Nothing between cmd_no and scan is an 'M', so resume at scan on
            * the next iteration of the outer loop. */

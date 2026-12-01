@@ -391,6 +391,13 @@ void setUp(void)
   for (i = 0; i < NUM_OF_BOARDS; i++)
     BOARD_RNUM(i) = NOTHING;
 
+  top_of_trigt = 1;
+  CREATE(trig_index, struct index_data *, 1);
+  CREATE(trig_index[0], struct index_data, 1);
+  trig_index[0]->vnum = 3000;
+  CREATE(trig_index[0]->proto, struct trig_data, 1);
+  trig_index[0]->proto->name = strdup("test trigger");
+
   /* Two zones: zone 0 (vnums 0-99) and zone 30 (vnums 3000-3099) */
   top_of_zone_table = 1;
   CREATE(zone_table, struct zone_data, 2);
@@ -529,6 +536,21 @@ void tearDown(void)
     }
     free(zone_table);
     zone_table = NULL;
+  }
+
+  if (trig_index) {
+    for (i = 0; i < top_of_trigt; i++) {
+      if (trig_index[i]) {
+        if (trig_index[i]->proto) {
+          free(trig_index[i]->proto->name);
+          free(trig_index[i]->proto);
+        }
+        free(trig_index[i]);
+      }
+    }
+    free(trig_index);
+    trig_index = NULL;
+    top_of_trigt = 0;
   }
 
   if (logfile) {
@@ -1865,6 +1887,224 @@ static void test_zone_v_cmd_sarg_ownership_no_leak_or_uaf(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
 }
 
+static void open_zedit_from_live(struct descriptor_data *d, room_vnum vnum)
+{
+  room_rnum rnum = real_room(vnum);
+  CREATE(d->olc, struct oasis_olc_data, 1);
+  OLC_ZNUM(d) = real_zone_by_thing(vnum);
+  OLC_NUM(d) = vnum;
+  zedit_setup(d, rnum);
+  STATE(d) = CON_ZEDIT;
+}
+
+/* 25. Real zedit_setup() reconciles cross-room G owned by a deleted mobile */
+static void test_zedit_setup_reconciles_cross_room_owner_on_mob_delete(void)
+{
+  struct descriptor_data *del = make_builder("MobDeleter");
+  struct descriptor_data *dx = make_builder("RoomXZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  mob_rnum mA = real_mobile(3000);
+  mob_rnum mB = real_mobile(3001);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oItem = real_object(3001);
+
+  /* Live zone table across two rooms:
+   * M(A in X), M(B in Y), O(chest in X), G(item for B).
+   * zedit_setup(X) pulls G(item) into X's draft (inheriting cmd_room == X
+   * from O(chest in X)) even though M(B in Y) is excluded from X's draft. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mA;     zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mB;     zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = oChest; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rX;
+  zone_table[1].cmd[3].command = 'G'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oItem; zone_table[1].cmd[3].arg2 = 1;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dx, 3000);
+  TEST_ASSERT_EQUAL_INT(3, count_commands(OLC_ZONE(dx)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dx)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(dx)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('G', OLC_ZONE(dx)->cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dx)->cmd[2].owner_type);
+  TEST_ASSERT_EQUAL_UINT16(mB, OLC_ZONE(dx)->cmd[2].owner_rnum);
+
+  /* Delete B (3001): live table drops M(B) and G(item), and X's draft
+   * disables G(item) in place. */
+  open_medit(del, 3001);
+  feed_medit(del, "x");
+  feed_medit(del, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dx)->cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('G', OLC_ZONE(dx)->cmd[2].orig_cmd);
+
+  /* Save a header-only edit on X: zone name updates, G(item) is NOT restored. */
+  feed_zedit(dx, "z");
+  feed_zedit(dx, "Renamed Zone");
+  TEST_ASSERT_EQUAL_INT(1, OLC_ZONE(dx)->number);
+  TEST_ASSERT_EQUAL_INT(0, OLC_ZONE(dx)->age);
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+  TEST_ASSERT_NULL(dx->olc);
+
+  TEST_ASSERT_EQUAL_STRING("Renamed Zone", zone_table[1].name);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
+/* 26. Saving zedit keeps P when a mobile's G supplied the container and an unrelated O is deleted */
+static void test_zedit_save_keeps_p_for_mob_carried_container_after_unrelated_o_delete(void)
+{
+  struct descriptor_data *del = make_builder("ObjDeleter");
+  struct descriptor_data *dz = make_builder("BackpackZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mOwner = real_mobile(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oLamp = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+
+  /* M(owner), G(bag), O(lamp), P(key -> bag, if_flag=0). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mOwner; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'G'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oBag;  zone_table[1].cmd[1].arg2 = 1;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = oLamp;  zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = r3000;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 0; zone_table[1].cmd[3].arg1 = oKey;  zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  OLC_ZONE(dz)->age = 1;
+
+  /* Delete unrelated lamp (3001); key (3002) shifts to rnum 1. */
+  open_oedit(del, 3001);
+  feed_oedit(del, "x");
+  feed_oedit(del, "y");
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  /* G(bag) supplied P.arg3, so P(key -> bag) survives. */
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
+/* 27. Deleting a mobile removes conditional P targeting a removed G/E container */
+static void test_medit_delete_removes_conditional_p_for_removed_mob_bag(void)
+{
+  struct descriptor_data *del1 = make_builder("MobDeleter1");
+  struct descriptor_data *del2 = make_builder("MobDeleter2");
+  struct descriptor_data *dz = make_builder("BagZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mB = real_mobile(3001);
+  mob_rnum mC;
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oKey = real_object(3002);
+
+  /* Case A (no editor open): O(ground bag), M(B), G(bag), P(key -> bag, if_flag=1), T(obj). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oBag; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mB;   zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oBag; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oKey; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'T'; zone_table[1].cmd[4].if_flag = 1; zone_table[1].cmd[4].arg1 = OBJ_TRIGGER; zone_table[1].cmd[4].arg2 = 0; zone_table[1].cmd[4].arg3 = r3000;
+  zone_table[1].cmd[5].command = 'S';
+
+  open_medit(del1, 3001);
+  feed_medit(del1, "x");
+  feed_medit(del1, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+
+  /* Case B (with open zedit saved afterward): P is also dropped on save. */
+  mC = real_mobile(3002);
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oBag; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mC;   zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oBag; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oKey; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'T'; zone_table[1].cmd[4].if_flag = 1; zone_table[1].cmd[4].arg1 = OBJ_TRIGGER; zone_table[1].cmd[4].arg2 = 0; zone_table[1].cmd[4].arg3 = r3000;
+  zone_table[1].cmd[5].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  OLC_ZONE(dz)->age = 1;
+
+  open_medit(del2, 3002);
+  feed_medit(del2, "x");
+  feed_medit(del2, "y");
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+}
+
+/* 28. Rejected ZEDIT_COMMAND_TYPE input ('S') preserves original command and list length */
+static void test_zedit_rejected_command_type_preserves_command_and_list_length(void)
+{
+  struct descriptor_data *dz = make_builder("CmdTypeZedit");
+  struct descriptor_data *del = make_builder("MobDeleter");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = m1; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'V'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = MOB_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = r3000;
+  zone_table[1].cmd[2].sarg1 = strdup("keep_name");
+  zone_table[1].cmd[2].sarg2 = strdup("keep_val");
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  TEST_ASSERT_EQUAL_INT(3, count_commands(OLC_ZONE(dz)->cmd));
+
+  /* Start editing row 0 and enter rejected 's' (the list terminator 'S'). */
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "0");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_COMMAND_TYPE, OLC_MODE(dz));
+
+  clear_output();
+  feed_zedit(dz, "s");
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Invalid choice"));
+  TEST_ASSERT_EQUAL_INT(ZEDIT_COMMAND_TYPE, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz)->cmd[0].command);
+  TEST_ASSERT_EQUAL_INT(3, count_commands(OLC_ZONE(dz)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('V', OLC_ZONE(dz)->cmd[2].command);
+  TEST_ASSERT_EQUAL_STRING("keep_name", OLC_ZONE(dz)->cmd[2].sarg1);
+
+  /* Concurrent deletion still sees row 1 past row 0, and disconnect cleanup
+   * frees row 2's owned sarg1/sarg2 with zero leaks. */
+  open_medit(del, 3001);
+  feed_medit(del, "x");
+  feed_medit(del, "y");
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz)->cmd[1].orig_cmd);
+
+  cleanup_olc(dz, CLEANUP_ALL);
+  TEST_ASSERT_NULL(dz->olc);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1892,5 +2132,9 @@ int main(void)
   RUN_TEST(test_medit_delete_cleans_ge_across_intervening_ground_objects);
   RUN_TEST(test_oedit_delete_cleans_obj_tv_across_room_trigger);
   RUN_TEST(test_zone_v_cmd_sarg_ownership_no_leak_or_uaf);
+  RUN_TEST(test_zedit_setup_reconciles_cross_room_owner_on_mob_delete);
+  RUN_TEST(test_zedit_save_keeps_p_for_mob_carried_container_after_unrelated_o_delete);
+  RUN_TEST(test_medit_delete_removes_conditional_p_for_removed_mob_bag);
+  RUN_TEST(test_zedit_rejected_command_type_preserves_command_and_list_length);
   return UNITY_END();
 }

@@ -224,6 +224,9 @@ struct reset_com {
    char	orig_cmd;  /* command disabled in-place in zedit   */
 
    bool if_flag;	/* if TRUE: exe only if preceding exe'd */
+   char owner_type;	/* zedit draft: 'M'/'O' if live owner is in another
+			 * room, '\0' otherwise                 */
+   IDXTYPE owner_rnum;	/* rnum of that live owner when owner_type != '\0' */
    int	arg1;		/*                                      */
    int	arg2;		/* Arguments to the command             */
    int	arg3;		/*                                      */
