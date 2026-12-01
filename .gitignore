@@ -112,6 +112,7 @@ tests/test_objsave
 tests/test_players
 tests/test_display
 tests/test_db
+tests/test_dg_detach
 tests/test-results/
 
 # autoconf leaves these behind when regenerating configure
