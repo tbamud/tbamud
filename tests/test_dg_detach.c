@@ -327,7 +327,8 @@ void do_dg_affect(void *go, struct script_data *sc, trig_data *trig, int type, c
 struct event *event_create(EVENTFUNC(*func), void *event_obj, long when)
 {
   struct event *ev = calloc(1, sizeof(*ev));
-  (void)func; (void)when;
+  (void)when;
+  ev->func = func;
   ev->event_obj = event_obj;
   wait_events_created++;
   return ev;
@@ -1576,12 +1577,29 @@ static void test_player_trigger_resets_after_quit_or_cast_death(void)
   TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
 }
 
-static void add_test_script_memory(struct char_data *ch, long id)
+static void add_test_script_memory_cmd(struct char_data *ch, long id, const char *cmd)
 {
   struct script_memory *mem = calloc(1, sizeof(*mem));
   mem->id = id;
+  if (cmd)
+    mem->cmd = strdup(cmd);
   mem->next = SCRIPT_MEM(ch);
   SCRIPT_MEM(ch) = mem;
+}
+
+static void add_test_script_memory(struct char_data *ch, long id)
+{
+  add_test_script_memory_cmd(ch, id, NULL);
+}
+
+static void clear_test_script_memory(struct char_data *ch)
+{
+  while (SCRIPT_MEM(ch)) {
+    struct script_memory *mem = SCRIPT_MEM(ch);
+    SCRIPT_MEM(ch) = mem->next;
+    free(mem->cmd);
+    free(mem);
+  }
 }
 
 /* Because extract_char() leaves an NPC in the room marked MOB_NOTDEADYET until
@@ -1683,10 +1701,11 @@ static void test_self_purged_npc_skips_subsequent_triggers(void)
   TEST_ASSERT_TRUE(DEAD(&test_mob));
   TEST_ASSERT_EQUAL_INT(1, GET_TRIG_DEPTH(t));
   TEST_ASSERT_NULL(GET_TRIG_VARS(t));
-  TEST_ASSERT_NULL(SCRIPT_MEM(&test_mob));
+  TEST_ASSERT_NOT_NULL(SCRIPT_MEM(&test_mob));
   TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
   TEST_ASSERT_EQUAL_STRING("say hello", recorded_cmds[0]);
   TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[1]);
+  clear_test_script_memory(&test_mob);
 
   /* Entry memory trigger: second matching record in the same call skips trigger. */
   extract_script(&test_mob, MOB_TRIGGER);
@@ -1699,10 +1718,285 @@ static void test_self_purged_npc_skips_subsequent_triggers(void)
   TEST_ASSERT_TRUE(DEAD(&test_mob));
   TEST_ASSERT_EQUAL_INT(1, GET_TRIG_DEPTH(t));
   TEST_ASSERT_NULL(GET_TRIG_VARS(t));
-  TEST_ASSERT_NULL(SCRIPT_MEM(&test_mob));
+  TEST_ASSERT_NOT_NULL(SCRIPT_MEM(&test_mob));
   TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
   TEST_ASSERT_EQUAL_STRING("say hello", recorded_cmds[0]);
   TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[1]);
+  clear_test_script_memory(&test_mob);
+}
+
+/* Once an NPC is marked DEAD(ch), neither sibling triggers (at depth 0) nor
+ * stored script_memory commands may execute before end-of-pulse extraction. */
+static void test_self_purged_npc_skips_sibling_triggers_and_memory_commands(void)
+{
+  static const char *const lines_purge[] = {
+    "simulate_mpurge_self"
+  };
+  static const char *const lines_cmd_return0_purge[] = {
+    "return 0",
+    "simulate_mpurge_self"
+  };
+  static const char *const lines_sibling[] = {
+    "say sibling_should_not_run"
+  };
+  int r_g1 = register_trig_proto(1001, "GreetPurgeFirst", MOB_TRIGGER,
+                                 MTRIG_GREET_ALL, 100, NULL, lines_purge, 1);
+  int r_g2 = register_trig_proto(1002, "GreetSibling", MOB_TRIGGER,
+                                 MTRIG_GREET_ALL, 100, NULL, lines_sibling, 1);
+  int r_c1 = register_trig_proto(1003, "CmdPurgeRet0", MOB_TRIGGER,
+                                 MTRIG_COMMAND, 100, "poke", lines_cmd_return0_purge, 2);
+  int r_c2 = register_trig_proto(1004, "CmdSibling", MOB_TRIGGER,
+                                 MTRIG_COMMAND, 100, "poke", lines_sibling, 1);
+  int r_s1 = register_trig_proto(1005, "SpeechPurge", MOB_TRIGGER,
+                                 MTRIG_SPEECH, 0, "hi", lines_purge, 1);
+  int r_s2 = register_trig_proto(1006, "SpeechSibling", MOB_TRIGGER,
+                                 MTRIG_SPEECH, 0, "hi", lines_sibling, 1);
+  int r_a1 = register_trig_proto(1007, "ActPurge", MOB_TRIGGER,
+                                 MTRIG_ACT, 0, "nods", lines_purge, 1);
+  int r_a2 = register_trig_proto(1008, "ActSibling", MOB_TRIGGER,
+                                 MTRIG_ACT, 0, "nods", lines_sibling, 1);
+  int r_m1 = register_trig_proto(1009, "MemPurge", MOB_TRIGGER,
+                                 MTRIG_MEMORY, 100, NULL, lines_purge, 1);
+  int r_m2 = register_trig_proto(1010, "MemSibling", MOB_TRIGGER,
+                                 MTRIG_MEMORY, 100, NULL, lines_sibling, 1);
+  char cmd_buf[] = "poke";
+  char arg_buf[] = "";
+  char speech_buf[] = "hi";
+  char act_buf[] = "Someone nods.\r\n";
+
+  test_rooms[0].light = 1;
+
+  /* Two-handler greet: first purges NPC, sibling greet must not run. */
+  attach_trig_to_mob(&test_mob, r_g1);
+  attach_trig_to_mob(&test_mob, r_g2);
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(1, greet_mtrigger(&test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  /* Two-handler command: first returns 0 and purges NPC; sibling must not claim. */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_c1);
+  attach_trig_to_mob(&test_mob, r_c2);
+  TEST_ASSERT_EQUAL_INT(0, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+
+  /* Sibling speech trigger skipped on dead NPC. */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_s1);
+  attach_trig_to_mob(&test_mob, r_s2);
+  speech_mtrigger(&test_actor, speech_buf);
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+
+  recorded_cmd_count = 0;
+  speech_mtrigger(&test_actor, speech_buf);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  /* Sibling act trigger skipped on dead NPC. */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_a1);
+  attach_trig_to_mob(&test_mob, r_a2);
+  act_mtrigger(&test_mob, act_buf, &test_actor, NULL, NULL, NULL, NULL);
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+
+  recorded_cmd_count = 0;
+  act_mtrigger(&test_mob, act_buf, &test_actor, NULL, NULL, NULL, NULL);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  /* greet_memory: purging callback skips later stored mem->cmd and sibling trigger. */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_m1);
+  attach_trig_to_mob(&test_mob, r_m2);
+  /* List is LIFO: push second record first so first record runs script and purges. */
+  add_test_script_memory_cmd(&test_mob, char_script_id(&test_actor), "say mem_cmd_never");
+  add_test_script_memory(&test_mob, char_script_id(&test_actor));
+  greet_memory_mtrigger(&test_actor);
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+  /* Calling greet_memory_mtrigger again on the dead NPC also skips remaining mem->cmd. */
+  recorded_cmd_count = 0;
+  greet_memory_mtrigger(&test_actor);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+  clear_test_script_memory(&test_mob);
+
+  /* greet_memory: two script memories with sibling MTRIG_MEMORY trigger. */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_m1);
+  attach_trig_to_mob(&test_mob, r_m2);
+  add_test_script_memory(&test_mob, char_script_id(&test_actor));
+  add_test_script_memory(&test_mob, char_script_id(&test_actor));
+  greet_memory_mtrigger(&test_actor);
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+  clear_test_script_memory(&test_mob);
+
+  /* entry_memory: purging callback skips later mem->cmd (same actor and second actor). */
+  extract_script(&test_mob, MOB_TRIGGER);
+  REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  test_actor.next_in_room = &test_helper_mob;
+  test_helper_mob.next_in_room = NULL;
+  recorded_cmd_count = 0;
+  attach_trig_to_mob(&test_mob, r_m1);
+  attach_trig_to_mob(&test_mob, r_m2);
+  add_test_script_memory_cmd(&test_mob, char_script_id(&test_helper_mob), "say helper_mem_never");
+  add_test_script_memory_cmd(&test_mob, char_script_id(&test_actor), "say actor_mem_never");
+  add_test_script_memory(&test_mob, char_script_id(&test_actor));
+  entry_memory_mtrigger(&test_mob);
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+  /* Calling entry_memory_mtrigger again on the dead NPC also skips remaining records. */
+  recorded_cmd_count = 0;
+  entry_memory_mtrigger(&test_mob);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+  clear_test_script_memory(&test_mob);
+}
+
+/* Verify every remaining mob trigger dispatcher skips DEAD characters while
+ * normal death_mtrigger() on a still-living mob continues to fire. */
+static void test_all_other_mob_triggers_skip_dead_characters(void)
+{
+  static const char *const lines_say[] = {
+    "say fired"
+  };
+  static const char *const lines_ret0[] = {
+    "return 0"
+  };
+  int r_rand = register_trig_proto(1011, "DeadRand", MOB_TRIGGER, MTRIG_RANDOM, 100, NULL, lines_say, 1);
+  int r_bribe = register_trig_proto(1012, "DeadBribe", MOB_TRIGGER, MTRIG_BRIBE, 1, NULL, lines_say, 1);
+  int r_entry = register_trig_proto(1013, "DeadEntry", MOB_TRIGGER, MTRIG_ENTRY, 100, NULL, lines_ret0, 1);
+  int r_fight = register_trig_proto(1014, "DeadFight", MOB_TRIGGER, MTRIG_FIGHT, 100, NULL, lines_say, 1);
+  int r_hitp = register_trig_proto(1015, "DeadHitP", MOB_TRIGGER, MTRIG_HITPRCNT, 100, NULL, lines_say, 1);
+  int r_recv = register_trig_proto(1016, "DeadRecv", MOB_TRIGGER, MTRIG_RECEIVE, 100, NULL, lines_ret0, 1);
+  int r_death = register_trig_proto(1017, "DeadDeath", MOB_TRIGGER, MTRIG_DEATH, 100, NULL, lines_ret0, 1);
+  int r_load = register_trig_proto(1018, "DeadLoad", MOB_TRIGGER, MTRIG_LOAD, 100, NULL, lines_say, 1);
+  int r_cast = register_trig_proto(1019, "DeadCast", MOB_TRIGGER, MTRIG_CAST, 100, NULL, lines_ret0, 1);
+  int r_dam = register_trig_proto(1020, "DeadDam", MOB_TRIGGER, MTRIG_DAMAGE, 100, NULL, lines_ret0, 1);
+  int r_leave = register_trig_proto(1021, "DeadLeave", MOB_TRIGGER, MTRIG_LEAVE, 100, NULL, lines_ret0, 1);
+  int r_door = register_trig_proto(1022, "DeadDoor", MOB_TRIGGER, MTRIG_DOOR, 100, NULL, lines_ret0, 1);
+  int r_time = register_trig_proto(1023, "DeadTime", MOB_TRIGGER, MTRIG_TIME, 12, NULL, lines_say, 1);
+
+  test_rooms[0].light = 1;
+  time_info.hours = 12;
+  GET_MAX_HIT(&test_mob) = 100;
+  GET_HIT(&test_mob) = 10;
+
+  /* Living mob still fires death_mtrigger (finish_kill runs it before extract_char). */
+  attach_trig_to_mob(&test_mob, r_death);
+  TEST_ASSERT_EQUAL_INT(0, death_mtrigger(&test_mob, &test_actor));
+  extract_script(&test_mob, MOB_TRIGGER);
+
+  /* Attach all 13 trigger types to a DEAD mob and confirm none fire. */
+  SET_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  attach_trig_to_mob(&test_mob, r_rand);
+  attach_trig_to_mob(&test_mob, r_bribe);
+  attach_trig_to_mob(&test_mob, r_entry);
+  attach_trig_to_mob(&test_mob, r_fight);
+  attach_trig_to_mob(&test_mob, r_hitp);
+  attach_trig_to_mob(&test_mob, r_recv);
+  attach_trig_to_mob(&test_mob, r_death);
+  attach_trig_to_mob(&test_mob, r_load);
+  attach_trig_to_mob(&test_mob, r_cast);
+  attach_trig_to_mob(&test_mob, r_dam);
+  attach_trig_to_mob(&test_mob, r_leave);
+  attach_trig_to_mob(&test_mob, r_door);
+  attach_trig_to_mob(&test_mob, r_time);
+
+  recorded_cmd_count = 0;
+  random_mtrigger(&test_mob);
+  bribe_mtrigger(&test_mob, &test_actor, 50);
+  TEST_ASSERT_EQUAL_INT(1, entry_mtrigger(&test_mob));
+  FIGHTING(&test_mob) = &test_actor;
+  fight_mtrigger(&test_mob);
+  hitprcnt_mtrigger(&test_mob);
+  FIGHTING(&test_mob) = NULL;
+  TEST_ASSERT_EQUAL_INT(1, receive_mtrigger(&test_mob, &test_actor, &test_obj));
+  TEST_ASSERT_EQUAL_INT(1, death_mtrigger(&test_mob, &test_actor));
+  load_mtrigger(&test_mob);
+  TEST_ASSERT_EQUAL_INT(1, cast_mtrigger(&test_actor, &test_mob, 1));
+  TEST_ASSERT_EQUAL_INT(42, damage_mtrigger(&test_actor, &test_mob, 42, 0));
+  TEST_ASSERT_EQUAL_INT(1, leave_mtrigger(&test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(1, door_mtrigger(&test_actor, 0, 0));
+  time_mtrigger(&test_mob);
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+}
+
+/* A queued wait event firing during event_process() before end-of-pulse
+ * extraction must not resume a DEAD mob or player; for a retained player, it
+ * must also reset locals and trigger depth for menu re-entry. */
+static void test_wait_event_skips_dead_npc_and_resets_dead_player(void)
+{
+  static const char *const lines_wait[] = {
+    "set marker waiting",
+    "wait 1",
+    "say resumed_after_wait"
+  };
+  int r_wait = register_trig_proto(1024, "WaitDeadTest", MOB_TRIGGER,
+                                   MTRIG_COMMAND, 100, "pause", lines_wait, 3);
+  struct trig_data *t;
+  struct event *ev;
+  char cmd_buf[] = "pause";
+  char arg_buf[] = "";
+
+  /* Case 1: NPC schedules a wait, is marked DEAD before event_process() runs. */
+  t = attach_trig_to_mob(&test_mob, r_wait);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  ev = GET_TRIG_WAIT(t);
+  TEST_ASSERT_NOT_NULL(ev);
+  TEST_ASSERT_NOT_NULL(ev->func);
+  TEST_ASSERT_EQUAL_INT(1, GET_TRIG_DEPTH(t));
+
+  SET_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
+  recorded_cmd_count = 0;
+  ev->func(ev->event_obj);
+  free(ev);
+  TEST_ASSERT_NULL(GET_TRIG_WAIT(t));
+  TEST_ASSERT_NULL(GET_TRIG_VARS(t));
+  TEST_ASSERT_EQUAL_INT(1, GET_TRIG_DEPTH(t));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  /* Case 2: Connected PC schedules a wait, is marked PLR_NOTDEADYET, then returns. */
+  REMOVE_BIT_AR(MOB_FLAGS(&test_actor), MOB_ISNPC);
+  REMOVE_BIT_AR(PLR_FLAGS(&test_actor), PLR_NOTDEADYET);
+  t = attach_trig_to_mob(&test_actor, r_wait);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  ev = GET_TRIG_WAIT(t);
+  TEST_ASSERT_NOT_NULL(ev);
+  TEST_ASSERT_EQUAL_INT(1, GET_TRIG_DEPTH(t));
+
+  SET_BIT_AR(PLR_FLAGS(&test_actor), PLR_NOTDEADYET);
+  recorded_cmd_count = 0;
+  ev->func(ev->event_obj);
+  free(ev);
+  TEST_ASSERT_NULL(GET_TRIG_WAIT(t));
+  TEST_ASSERT_NULL(GET_TRIG_VARS(t));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  /* After menu re-entry, the player trigger can fire again. */
+  REMOVE_BIT_AR(PLR_FLAGS(&test_actor), PLR_NOTDEADYET);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_NOT_NULL(GET_TRIG_WAIT(t));
 }
 
 int main(void)
@@ -1727,5 +2021,8 @@ int main(void)
   RUN_TEST(test_nested_entry_mpurge_followed_by_enter_wtrigger_and_mob_cast_stop_mob);
   RUN_TEST(test_player_trigger_resets_after_quit_or_cast_death);
   RUN_TEST(test_self_purged_npc_skips_subsequent_triggers);
+  RUN_TEST(test_self_purged_npc_skips_sibling_triggers_and_memory_commands);
+  RUN_TEST(test_all_other_mob_triggers_skip_dead_characters);
+  RUN_TEST(test_wait_event_skips_dead_npc_and_resets_dead_player);
   return UNITY_END();
 }
