@@ -400,27 +400,30 @@ static void test_single_level_query(void)
   TEST_ASSERT_FALSE(overlap_legend_shown());
 }
 
-/* Verify that rows 1..count appear consecutively in order immediately after
- * the header line, followed directly by the expected count footer. */
-static const char *assert_numbered_zones_in_order(int count, const char *color)
+/* Verify that complete rows 1..count (including padding, level range, and
+ * CRLF) appear consecutively in order immediately after the header line,
+ * followed directly by the expected count footer. */
+static const char *assert_numbered_zones_in_order(int count, const char *color,
+                                                  const char *level_text)
 {
   const char *cursor = strstr(shown, "\r\n");
-  char expected[96];
+  char zone_name[32];
+  char expected[128];
   int i;
 
   TEST_ASSERT_NOT_NULL(cursor);
   cursor += 2;
 
   for (i = 1; i <= count; i++) {
-    int n = snprintf(expected, sizeof(expected), "\tn(%3d) %sCustom Zone %04d",
-                     i, color, i);
-    const char *eol;
+    int n;
+
+    snprintf(zone_name, sizeof(zone_name), "Custom Zone %04d", i);
+    n = snprintf(expected, sizeof(expected), "\tn(%3d) %s%-30s\tn \tc%s\tn\r\n",
+                 i, color, zone_name, level_text);
 
     TEST_ASSERT_TRUE(n > 0 && (size_t)n < sizeof(expected));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, strncmp(cursor, expected, (size_t)n), expected);
-    eol = strstr(cursor, "\r\n");
-    TEST_ASSERT_NOT_NULL(eol);
-    cursor = eol + 2;
+    cursor += (size_t)n;
   }
 
   snprintf(expected, sizeof(expected), "%s%d%s area%s found.\r\n",
@@ -438,7 +441,7 @@ static void test_large_area_list_exceeds_max_string_length_without_truncation(vo
   run_areas("");
   TEST_ASSERT_TRUE(shown_len > MAX_STRING_LENGTH);
   TEST_ASSERT_NOT_NULL(strstr(shown, "Checking all areas.\r\n"));
-  after_footer = assert_numbered_zones_in_order(LARGE_ZONE_COUNT, KCYN);
+  after_footer = assert_numbered_zones_in_order(LARGE_ZONE_COUNT, KCYN, "Levels 1 to 20");
   TEST_ASSERT_EQUAL_STRING("", after_footer);
   TEST_ASSERT_FALSE(overlap_legend_shown());
 }
@@ -451,7 +454,7 @@ static void test_large_overlapping_area_list_includes_overlap_legend(void)
 
   run_areas("1-10");
   TEST_ASSERT_TRUE(shown_len > MAX_STRING_LENGTH);
-  after_footer = assert_numbered_zones_in_order(LARGE_ZONE_COUNT, KRED);
+  after_footer = assert_numbered_zones_in_order(LARGE_ZONE_COUNT, KRED, "Levels 5 to 25");
   TEST_ASSERT_NOT_NULL(strstr(after_footer, "may have some creatures outside the specified range"));
 }
 
