@@ -628,14 +628,12 @@ void destroy_db(void)
     if (zone_table[cnt].builders)
       free(zone_table[cnt].builders);
     if (zone_table[cnt].cmd) {
-      /* first see if any vars were defined in this zone */
-      for (itr = 0;THIS_CMD.command != 'S';itr++)
-        if (THIS_CMD.command == 'V') {
-          if (THIS_CMD.sarg1)
-            free(THIS_CMD.sarg1);
-          if (THIS_CMD.sarg2)
-            free(THIS_CMD.sarg2);
-        }
+      /* Free any string arguments owned by commands in this zone (including
+       * 'V' commands that were later disabled to '*'). */
+      for (itr = 0; THIS_CMD.command != 'S'; itr++) {
+        free(THIS_CMD.sarg1);
+        free(THIS_CMD.sarg2);
+      }
       /* then free the command list */
       free(zone_table[cnt].cmd);
     }

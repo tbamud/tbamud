@@ -681,9 +681,17 @@ void add_cmd_to_list(struct reset_com **list, struct reset_com *newcmd, int pos)
   /* Value is +2 for the terminator and new field to add. */
   CREATE(newlist, struct reset_com, count + 2);
 
-  /* Even tighter loop to copy the old list and insert a new command. */
+  /* Even tighter loop to copy the old list and insert a new command.
+   * Each list owns its own copies of sarg1/sarg2 so live zone_table entries
+   * and open zedit drafts can be freed independently. */
   for (i = 0, l = 0; i <= count; i++) {
-    newlist[i] = ((i == pos) ? *newcmd : (*list)[l++]);
+    if (i == pos) {
+      newlist[i] = *newcmd;
+      newlist[i].sarg1 = newcmd->sarg1 ? strdup(newcmd->sarg1) : NULL;
+      newlist[i].sarg2 = newcmd->sarg2 ? strdup(newcmd->sarg2) : NULL;
+    } else {
+      newlist[i] = (*list)[l++];
+    }
   }
 
   /* Add terminator, then insert new list. */
@@ -710,6 +718,9 @@ static void remove_cmd_from_list(struct reset_com **list, int pos)
   for (i = 0, l = 0; i < count; i++) {
     if (i != pos) {
       newlist[l++] = (*list)[i];
+    } else {
+      free((*list)[i].sarg1);
+      free((*list)[i].sarg2);
     }
   }
   /* Add the terminator, then insert the new list. */
@@ -752,5 +763,26 @@ void delete_zone_command(struct zone_data *zone, int pos)
 
   /* Ok, let's zap it. */
   remove_cmd_from_list(&zone->cmd, pos);
+}
+
+int zone_rnum_list_contains(const int *list, int count, int rnum)
+{
+  int i;
+
+  for (i = 0; i < count; i++)
+    if (list[i] == rnum)
+      return TRUE;
+  return FALSE;
+}
+
+void zone_rnum_list_add(int **list, int *count, int *cap, int rnum)
+{
+  if (zone_rnum_list_contains(*list, *count, rnum))
+    return;
+  if (*count >= *cap) {
+    *cap = (*cap == 0) ? 8 : (*cap * 2);
+    RECREATE(*list, int, *cap);
+  }
+  (*list)[(*count)++] = rnum;
 }
 
