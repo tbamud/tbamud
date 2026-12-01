@@ -2781,13 +2781,9 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
         long owner_id = (type == OBJ_TRIGGER) ? obj_script_id((obj_data *) go) : 0;
         do_dg_cast(go, sc, trig, type, cmd);
         if (script_owner_purged(go, type, owner_id)) {
-          pop_active_trig(&trig_frame);
-          if (trig->purged && !trig_is_active(trig))
-            free_trigger(trig);
-          depth--;
           if (type == OBJ_TRIGGER)
             *(obj_data **)go_adress = NULL;
-          return ret_val;
+          break;
         }
         sc = script_of(go, type);
       }
@@ -2857,13 +2853,9 @@ int script_driver_default(void *go_adress, trig_data *trig, int type, int mode,
             break;
         }
         if (script_owner_purged(go, type, owner_id)) {
-          pop_active_trig(&trig_frame);
-          if (trig->purged && !trig_is_active(trig))
-            free_trigger(trig);
-          depth--;
           if (type == OBJ_TRIGGER)
             *(obj_data **)go_adress = NULL;
-          return ret_val;
+          break;
         }
         sc = script_of(go, type);
       }

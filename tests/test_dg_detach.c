@@ -245,6 +245,8 @@ void command_interpreter(struct char_data *ch, char *argument)
   } else if (!strcmp(argument, "simulate_mpurge_self") && ch) {
     dg_owner_purged = 1;
     SET_BIT_AR(MOB_FLAGS(ch), MOB_NOTDEADYET);
+  } else if (!strcmp(argument, "simulate_player_quit") && ch) {
+    SET_BIT_AR(PLR_FLAGS(ch), PLR_NOTDEADYET);
   }
 }
 
@@ -312,6 +314,8 @@ void do_dg_cast(void *go, struct script_data *sc, trig_data *trig, int type, cha
   else if (type == MOB_TRIGGER && go && cmd && strstr(cmd, "purge_mob_owner")) {
     SET_BIT_AR(MOB_FLAGS((struct char_data *)go), MOB_NOTDEADYET);
     dg_owner_purged = 0;
+  } else if (type == MOB_TRIGGER && go && cmd && strstr(cmd, "kill_player_owner")) {
+    SET_BIT_AR(PLR_FLAGS((struct char_data *)go), PLR_NOTDEADYET);
   }
 }
 
@@ -1501,6 +1505,71 @@ static void test_nested_entry_mpurge_followed_by_enter_wtrigger_and_mob_cast_sto
   TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
 }
 
+/* With CONFIG_SCRIPT_PLAYERS enabled, a connected player keeps SCRIPT(ch)
+ * across menu re-entry after quitting or dying.  Stopping on DEAD(ch) after a
+ * command or dg_cast must still run normal post-loop trigger cleanup so local
+ * vars are freed, depth resets to 0, and future commands still dispatch it. */
+static void test_player_trigger_resets_after_quit_or_cast_death(void)
+{
+  static const char *const lines_quit[] = {
+    "set scratch_var hello",
+    "simulate_player_quit",
+    "say never_after_quit"
+  };
+  static const char *const lines_cast_die[] = {
+    "set scratch_var hello",
+    "dg_cast 'kill_player_owner' %self%",
+    "say never_after_cast_death"
+  };
+  int r_quit = register_trig_proto(994, "PlayerQuit", MOB_TRIGGER,
+                                   MTRIG_COMMAND, 100, "pquit", lines_quit, 3);
+  int r_cast = register_trig_proto(995, "PlayerCastDie", MOB_TRIGGER,
+                                   MTRIG_COMMAND, 100, "pcast", lines_cast_die, 3);
+  struct trig_data *t;
+  char cmd_quit[] = "pquit";
+  char cmd_cast[] = "pcast";
+  char arg_buf[] = "";
+
+  /* Turn test_actor into a connected PC (not NPC) in room 0. */
+  REMOVE_BIT_AR(MOB_FLAGS(&test_actor), MOB_ISNPC);
+
+  /* Case 1: player quits during a command trigger, then re-enters the game. */
+  t = attach_trig_to_mob(&test_actor, r_quit);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_quit, arg_buf));
+  TEST_ASSERT_TRUE(DEAD(&test_actor));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t));
+  TEST_ASSERT_NULL(GET_TRIG_VARS(t));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_player_quit", recorded_cmds[0]);
+
+  /* Simulate menu re-entry (PLR_NOTDEADYET cleared, SCRIPT preserved). */
+  REMOVE_BIT_AR(PLR_FLAGS(&test_actor), PLR_NOTDEADYET);
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_quit, arg_buf));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t));
+  TEST_ASSERT_NULL(GET_TRIG_VARS(t));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_player_quit", recorded_cmds[0]);
+
+  /* Case 2: player dies during dg_cast, then re-enters from menu. */
+  extract_script(&test_actor, MOB_TRIGGER);
+  REMOVE_BIT_AR(PLR_FLAGS(&test_actor), PLR_NOTDEADYET);
+  recorded_cmd_count = 0;
+  t = attach_trig_to_mob(&test_actor, r_cast);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_cast, arg_buf));
+  TEST_ASSERT_TRUE(DEAD(&test_actor));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t));
+  TEST_ASSERT_NULL(GET_TRIG_VARS(t));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  REMOVE_BIT_AR(PLR_FLAGS(&test_actor), PLR_NOTDEADYET);
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_cast, arg_buf));
+  TEST_ASSERT_TRUE(DEAD(&test_actor));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t));
+  TEST_ASSERT_NULL(GET_TRIG_VARS(t));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1521,5 +1590,6 @@ int main(void)
   RUN_TEST(test_nested_entry_mpurge_stops_outer_mob_script);
   RUN_TEST(test_nested_other_mob_and_room_child_purge_do_not_abort_outer_script);
   RUN_TEST(test_nested_entry_mpurge_followed_by_enter_wtrigger_and_mob_cast_stop_mob);
+  RUN_TEST(test_player_trigger_resets_after_quit_or_cast_death);
   return UNITY_END();
 }
