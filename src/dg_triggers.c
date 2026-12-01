@@ -774,7 +774,7 @@ int cmd_otrig(obj_data *obj, char_data *actor, char *cmd,
   return 0;
 }
 
-struct command_otrigger_object {
+struct otrigger_object {
   obj_data *obj;
   long id;
 };
@@ -786,7 +786,7 @@ struct command_otrigger_object {
 static int command_otrigger_list(obj_data *list, char_data *actor, char *cmd,
                                  char *argument, int type, room_rnum room)
 {
-  struct command_otrigger_object *objects;
+  struct otrigger_object *objects;
   obj_data *obj;
   size_t count = 0, i = 0;
 
@@ -796,7 +796,7 @@ static int command_otrigger_list(obj_data *list, char_data *actor, char *cmd,
   if (!count)
     return 0;
 
-  CREATE(objects, struct command_otrigger_object, count);
+  CREATE(objects, struct otrigger_object, count);
   for (obj = list; obj; obj = obj->next_content) {
     objects[i].obj = obj;
     objects[i++].id = obj_script_id(obj);
@@ -999,16 +999,43 @@ int cast_otrigger(char_data *actor, obj_data *obj, int spellnum)
 
 int leave_otrigger(room_data *room, char_data *actor, int dir)
 {
+  struct otrigger_object *objects;
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
-  int temp, final = 1;
-  obj_data *obj, *obj_next;
+  int temp, final = 1, has_leave_trig = FALSE;
+  obj_data *obj;
+  size_t count = 0, i = 0;
 
   if (!valid_dg_target(actor, DG_ALLOW_GODS))
     return 1;
 
-  for (obj = room->contents; obj; obj = obj_next) {
-    obj_next = obj->next_content;
+  for (obj = room->contents; obj; obj = obj->next_content) {
+    count++;
+    if (SCRIPT_CHECK(obj, OTRIG_LEAVE))
+      has_leave_trig = TRUE;
+  }
+
+  if (!has_leave_trig)
+    return 1;
+
+  /* Snapshot the room's objects by unique ID before running any script: a
+   * leave trigger can purge or move another object in the room (including the
+   * next one in room->contents), which would otherwise leave a raw next
+   * pointer dangling or visit an object that is no longer in this room. */
+  CREATE(objects, struct otrigger_object, count);
+  for (obj = room->contents; obj; obj = obj->next_content) {
+    objects[i].obj = obj;
+    objects[i++].id = obj_script_id(obj);
+  }
+
+  for (i = 0; i < count; i++) {
+    if (!has_obj_by_uid_in_lookup_table(objects[i].id))
+      continue;
+
+    obj = objects[i].obj;
+    if (IN_ROOM(obj) == NOWHERE || &world[IN_ROOM(obj)] != room)
+      continue;
+
     if (!SCRIPT_CHECK(obj, OTRIG_LEAVE))
       continue;
 
@@ -1024,7 +1051,7 @@ int leave_otrigger(room_data *room, char_data *actor, int dir)
         if (temp == 0)
           final = 0;
         /* Purged by its own script: its triggers went with it, and
-         * obj_next carries the room walk on. */
+         * the snapshot carries the room walk on. */
         if (!obj)
           break;
       }
@@ -1032,6 +1059,7 @@ int leave_otrigger(room_data *room, char_data *actor, int dir)
     }
   }
 
+  free(objects);
   return final;
 }
 

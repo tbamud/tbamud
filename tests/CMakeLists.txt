@@ -148,6 +148,15 @@ add_mud_test(test_obj_walk
     ${CMAKE_CURRENT_SOURCE_DIR}/test_obj_walk.c
 )
 
+add_mud_test(test_leave_otrigger
+    ${MUD_SRCDIR}/utils.c
+    ${MUD_SRCDIR}/random.c
+    ${MUD_SRCDIR}/dg_handler.c
+    ${MUD_SRCDIR}/dg_scripts.c
+    ${MUD_SRCDIR}/dg_triggers.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_leave_otrigger.c
+)
+
 # ---------------------------------------------------------------------------
 # test_handler_prefix — covers the keyword helpers in src/handler.c
 # interpreter.c is here for one_argument, lists.c for the group list handler.c uses.

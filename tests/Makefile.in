@@ -34,7 +34,7 @@ STUBS_SRC  = test_stubs.c
 UTILS_SRC  = $(SRCDIR)/utils.c $(SRCDIR)/random.c
 
 # All test binaries
-TESTS = test_utils test_random test_interpreter test_class test_lists test_handler test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_exp_gain test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display test_boards test_redit_save_drafts test_db test_oasis_dig_buildwalk
+TESTS = test_utils test_random test_interpreter test_class test_lists test_handler test_mud_event test_handler_prefix test_improved_edit test_obj_walk test_leave_otrigger test_trigger_save test_genolc_savers test_ibt test_editor_lifecycle test_quest test_exp_gain test_flight test_shop test_areas test_house_save test_mail test_objsave test_players test_world_editor_delete test_display test_boards test_redit_save_drafts test_db test_oasis_dig_buildwalk
 .PHONY: all test clean
 
 all: $(TESTS)
@@ -174,6 +174,14 @@ test_improved_edit: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 # ---------------------------------------------------------------------------
 test_obj_walk: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                $(SRCDIR)/handler.c $(SRCDIR)/lists.c test_obj_walk.c
+	$(COMPILE) -o $@ $^ $(LIBS)
+
+# ---------------------------------------------------------------------------
+# test_leave_otrigger - covers leave_otrigger() room-contents UID snapshot
+# ---------------------------------------------------------------------------
+test_leave_otrigger: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
+                     $(SRCDIR)/dg_handler.c $(SRCDIR)/dg_scripts.c \
+                     $(SRCDIR)/dg_triggers.c test_leave_otrigger.c
 	$(COMPILE) -o $@ $^ $(LIBS)
 
 # ---------------------------------------------------------------------------
