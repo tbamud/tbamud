@@ -172,7 +172,7 @@ static void test_mobiles_debug_scratch(void) { exercise_save(2, 1); }
 
 static void test_save_rooms_preserves_diagonal_exits_when_diagonals_disabled(void)
 {
-    struct room_direction_data ne_exit;
+    struct room_direction_data ne_exit, sw_exit;
 
     memset(&ne_exit, 0, sizeof(ne_exit));
     ne_exit.general_description = "A diagonal path.\r\n";
@@ -182,19 +182,31 @@ static void test_save_rooms_preserves_diagonal_exits_when_diagonals_disabled(voi
     ne_exit.to_room = 1;
     rooms[0].dir_option[NORTHEAST] = &ne_exit;
 
+    memset(&sw_exit, 0, sizeof(sw_exit));
+    sw_exit.general_description = "A hidden passage.\r\n";
+    sw_exit.keyword = "arch";
+    sw_exit.exit_info = 0;
+    sw_exit.key = NOTHING;
+    sw_exit.to_room = 1;
+    rooms[0].dir_option[SOUTHWEST] = &sw_exit;
+
     /* Save once with diagonals enabled, then again with diagonals disabled. */
     CONFIG_DIAGONAL_DIRS = YES;
     TEST_ASSERT_TRUE(save_rooms(0));
     read_file(paths[0], original, sizeof(original));
-    TEST_ASSERT_NOT_NULL(strstr(original, "D7\nA diagonal path.\n~\ngate~\n1 3005 3001\n"));
 
     CONFIG_DIAGONAL_DIRS = NO;
     TEST_ASSERT_TRUE(save_rooms(0));
     read_file(paths[0], result, sizeof(result));
-    TEST_ASSERT_NOT_NULL(strstr(result, "D7\nA diagonal path.\n~\ngate~\n1 3005 3001\n"));
     TEST_ASSERT_EQUAL_STRING(original, result);
 
+    /* Normalize text-mode CRLF on Windows before matching multi-line blocks. */
+    strip_cr(result);
+    TEST_ASSERT_NOT_NULL(strstr(result, "D7\nA diagonal path.\n~\ngate~\n1 3005 3001\n"));
+    TEST_ASSERT_NOT_NULL(strstr(result, "D9\nA hidden passage.\n~\narch~\n0 -1 3001\n"));
+
     rooms[0].dir_option[NORTHEAST] = NULL;
+    rooms[0].dir_option[SOUTHWEST] = NULL;
 }
 
 static void test_failed_install_preserves_existing_dest(void)

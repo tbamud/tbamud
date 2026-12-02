@@ -376,6 +376,9 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         ${UNITY_SRC}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_db.c
         ${CMAKE_CURRENT_SOURCE_DIR}/test_db_autowiz.c
+        ${MUD_SRCDIR}/constants.c
+        ${MUD_SRCDIR}/genolc.c
+        ${MUD_SRCDIR}/genwld.c
     )
     target_include_directories(test_db PRIVATE ${TEST_INCLUDES})
     target_compile_options(test_db PRIVATE ${TEST_CFLAGS}

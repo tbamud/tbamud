@@ -9,9 +9,89 @@
 
 #include "unity.h"
 #include "../src/db.c"
+#include "genolc.h"
+#include "genwld.h"
+#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
+#include <direct.h>
+#include <windows.h>
+#define test_mkdir(path) _mkdir(path)
+#define test_chdir(path) _chdir(path)
+#define test_rmdir(path) _rmdir(path)
+#define test_getcwd(buf, size) _getcwd(buf, size)
+#else
+#include <sys/stat.h>
+#define test_mkdir(path) mkdir(path, 0700)
+#define test_chdir(path) chdir(path)
+#define test_rmdir(path) rmdir(path)
+#define test_getcwd(buf, size) getcwd(buf, size)
+#endif
 
 extern bitvector_t autowiz_asciiflag_conv(char *flag);
 extern int autowiz_render_index(const char *index_contents, char *out, size_t out_size);
+
+void mudlog(int type, int level, int file, const char *format, ...)
+{
+  (void)type;
+  (void)level;
+  (void)file;
+  (void)format;
+}
+
+void script_save_to_disk(FILE *fp, void *item, int type)
+{
+  (void)fp;
+  (void)item;
+  (void)type;
+}
+
+char *convert_from_tabs(char *text)
+{
+  return text;
+}
+
+void parse_at(char *str)
+{
+  (void)str;
+}
+
+#if !defined(HAVE_STRLCPY)
+size_t strlcpy(char *dest, const char *source, size_t totalsize)
+{
+  size_t len = strlen(source);
+  if (totalsize > 0) {
+    size_t copy = len < totalsize - 1 ? len : totalsize - 1;
+    memcpy(dest, source, copy);
+    dest[copy] = '\0';
+  }
+  return len;
+}
+#endif
+
+int get_line(FILE *fl, char *buf, size_t bufsize)
+{
+  int lines = 0;
+  size_t sl = 0;
+
+  if (bufsize < 2)
+    return 0;
+
+  do {
+    if (!fgets(buf, bufsize, fl))
+      return 0;
+    lines++;
+    sl = strlen(buf);
+    if (sl > 0 && buf[sl - 1] != '\n') {
+      int c;
+      while ((c = getc(fl)) != EOF && c != '\n')
+        ;
+    }
+  } while (*buf == '*' || *buf == '\n' || *buf == '\r');
+
+  while (sl > 0 && (buf[sl - 1] == '\n' || buf[sl - 1] == '\r'))
+    buf[--sl] = '\0';
+
+  return lines;
+}
 
 #ifdef UNITY_SUPPORT_64
 #define TEST_ASSERT_FLAGS(expected, actual) TEST_ASSERT_EQUAL_HEX64((expected), (actual))
@@ -259,6 +339,105 @@ void test_autowiz_matches_db_flag_reader_and_keeps_wizard_with_G_flag(void)
   TEST_ASSERT_NULL(strstr(wizlist, "Hidden"));
 }
 
+/* Loading a world with CONFIG_DIAGONAL_DIRS disabled must still retain
+ * diagonal exits in memory so renumbering and saving the zone later do not
+ * strip D6-D9 blocks from disk. */
+void test_setup_dir_and_save_rooms_preserve_diagonal_exit_when_diagonals_disabled(void)
+{
+  struct zone_data zone;
+  struct room_data rooms[2];
+  char cwd[4096], temp[4096], saved[4096];
+  FILE *fp;
+  size_t length;
+
+  TEST_ASSERT_NOT_NULL(test_getcwd(cwd, sizeof(cwd)));
+#if defined(CIRCLE_WINDOWS) || defined(_WIN32)
+  {
+    char root[MAX_PATH];
+    TEST_ASSERT_TRUE(GetTempPathA(sizeof(root), root) != 0);
+    TEST_ASSERT_TRUE(GetTempFileNameA(root, "dbd", 0, temp) != 0);
+    TEST_ASSERT_TRUE(DeleteFileA(temp) != 0);
+    TEST_ASSERT_EQUAL_INT(0, test_mkdir(temp));
+  }
+#else
+  strcpy(temp, "/tmp/tbamud-db-diag-XXXXXX");
+  TEST_ASSERT_NOT_NULL(mkdtemp(temp));
+#endif
+  TEST_ASSERT_EQUAL_INT(0, test_chdir(temp));
+  TEST_ASSERT_EQUAL_INT(0, test_mkdir("world"));
+  TEST_ASSERT_EQUAL_INT(0, test_mkdir("world/wld"));
+
+  memset(&zone, 0, sizeof(zone));
+  zone.number = 30;
+  zone.bot = 3000;
+  zone.top = 3001;
+
+  memset(rooms, 0, sizeof(rooms));
+  rooms[0].number = 3000;
+  rooms[0].zone = 0;
+  rooms[0].name = "Start";
+  rooms[0].description = "A room.\n";
+  rooms[1].number = 3001;
+  rooms[1].zone = 0;
+  rooms[1].name = "Target";
+  rooms[1].description = "Another room.\n";
+
+  zone_table = &zone;
+  top_of_zone_table = 0;
+  world = rooms;
+  top_of_world = 1;
+  CONFIG_DIAGONAL_DIRS = NO;
+
+  fp = fopen("exit_d7.txt", "wb");
+  TEST_ASSERT_NOT_NULL(fp);
+  fputs("A diagonal path.\n~\ngate~\n1 3005 3001\n", fp);
+  fclose(fp);
+
+  fp = fopen("exit_d7.txt", "r");
+  TEST_ASSERT_NOT_NULL(fp);
+  setup_dir(fp, 0, NORTHEAST);
+  fclose(fp);
+
+  TEST_ASSERT_NOT_NULL(world[0].dir_option[NORTHEAST]);
+  TEST_ASSERT_EQUAL_INT(1, logged_with("Diagonal direction disabled"));
+  TEST_ASSERT_EQUAL_UINT16(3001, world[0].dir_option[NORTHEAST]->to_room);
+
+  renum_world();
+  TEST_ASSERT_EQUAL_UINT16(1, world[0].dir_option[NORTHEAST]->to_room);
+
+  TEST_ASSERT_TRUE(save_rooms(0));
+
+  fp = fopen("world/wld/30.wld", "rb");
+  TEST_ASSERT_NOT_NULL(fp);
+  length = fread(saved, 1, sizeof(saved) - 1, fp);
+  TEST_ASSERT_EQUAL_INT(EOF, fgetc(fp));
+  TEST_ASSERT_EQUAL_INT(0, ferror(fp));
+  fclose(fp);
+  saved[length] = '\0';
+
+  strip_cr(saved);
+  TEST_ASSERT_NOT_NULL(strstr(saved, "D7\nA diagonal path.\n~\ngate~\n1 3005 3001\n"));
+
+  free(world[0].dir_option[NORTHEAST]->general_description);
+  free(world[0].dir_option[NORTHEAST]->keyword);
+  free(world[0].dir_option[NORTHEAST]);
+  world[0].dir_option[NORTHEAST] = NULL;
+  free_save_list();
+  save_list = NULL;
+  world = NULL;
+  top_of_world = 0;
+  zone_table = NULL;
+  top_of_zone_table = 0;
+
+  remove("exit_d7.txt");
+  remove("world/wld/30.wld");
+  remove("world/wld/30.new");
+  test_rmdir("world/wld");
+  test_rmdir("world");
+  TEST_ASSERT_EQUAL_INT(0, test_chdir(cwd));
+  TEST_ASSERT_EQUAL_INT(0, test_rmdir(temp));
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -275,5 +454,6 @@ int main(void)
   RUN_TEST(test_check_bitvector_names_handles_zero_known_bits);
   RUN_TEST(test_check_bitvector_names_validates_second_word_against_absolute_bits);
   RUN_TEST(test_autowiz_matches_db_flag_reader_and_keeps_wizard_with_G_flag);
+  RUN_TEST(test_setup_dir_and_save_rooms_preserve_diagonal_exit_when_diagonals_disabled);
   return UNITY_END();
 }

@@ -1539,12 +1539,11 @@ void setup_dir(FILE *fl, int room, int dir)
     return;
   }
 
-  if (!CONFIG_DIAGONAL_DIRS && IS_DIAGONAL(dir)) {
-    log("Warning: Diagonal direction disabled: %s", buf2);
-    free(general_description);
-    free(keyword);
-    return;
-  }
+  /* Keep diagonal exits in memory even when diagonals are disabled so saving
+   * the zone later does not strip them from disk.  Movement and gameplay loops
+   * still enforce CONFIG_DIAGONAL_DIRS / DIR_COUNT. */
+  if (!CONFIG_DIAGONAL_DIRS && IS_DIAGONAL(dir))
+    log("Warning: Diagonal direction disabled (loaded inactive): %s", buf2);
 
   /* A second D block for the same direction would otherwise drop the
    * first one's struct and both of its strings on the floor. */

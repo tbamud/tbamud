@@ -206,8 +206,9 @@ test_quest: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 # not compiled on its own and test_stubs.c is not linked.  Section GC drops
 # the rest of db.c, which needs the running game.
 # ---------------------------------------------------------------------------
-test_db: $(UNITY_SRC) test_db.c test_db_autowiz.c $(SRCDIR)/db.c $(SRCDIR)/util/autowiz.c
-	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(UNITY_SRC) test_db.c test_db_autowiz.c $(LIBS)
+test_db: $(UNITY_SRC) test_db.c test_db_autowiz.c $(SRCDIR)/db.c $(SRCDIR)/util/autowiz.c \
+         $(SRCDIR)/constants.c $(SRCDIR)/genolc.c $(SRCDIR)/genwld.c
+	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $(UNITY_SRC) test_db.c test_db_autowiz.c $(SRCDIR)/constants.c $(SRCDIR)/genolc.c $(SRCDIR)/genwld.c $(LIBS)
 
 test_editor_lifecycle: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
                        $(SRCDIR)/lists.c $(SRCDIR)/handler.c \
