@@ -1,6 +1,7 @@
 /* Regression tests for gain_exp_regardless() during Happy Hour so that
  * immortal advance/demote commands land on the exact requested level rather
  * than overshooting when HAPPY_EXP is active. */
+#include <stdlib.h>
 #include <string.h>
 
 #include "unity.h"
@@ -12,10 +13,84 @@
 #include "comm.h"
 #include "class.h"
 #include "db.h"
+#include "fight.h"
+#include "handler.h"
+#include "dg_scripts.h"
 
-/* Stub reboot_wizlists() referenced by limits.c so we link without db.c. */
+/* Stubs for limits.c helpers outside gain_exp_regardless(), including
+ * check_idling()/point_update() references resolved on toolchains without PE
+ * section GC (such as native Windows MinGW). */
 void reboot_wizlists(void)
 {
+}
+
+int Crash_idlesave(struct char_data *ch)
+{
+  (void)ch;
+  return 0;
+}
+
+int Crash_rentsave(struct char_data *ch, int cost)
+{
+  (void)ch;
+  (void)cost;
+  return 0;
+}
+
+int damage(struct char_data *ch, struct char_data *victim, int dam, int attacktype)
+{
+  (void)ch;
+  (void)victim;
+  (void)dam;
+  (void)attacktype;
+  return 0;
+}
+
+void update_pos(struct char_data *victim)
+{
+  (void)victim;
+}
+
+void update_char_objects(struct char_data *ch)
+{
+  (void)ch;
+}
+
+struct obj_data **protect_obj_walk(struct obj_data **next)
+{
+  return next;
+}
+
+void obj_from_obj(struct obj_data *obj)
+{
+  (void)obj;
+}
+
+void obj_to_obj(struct obj_data *obj, struct obj_data *obj_to)
+{
+  (void)obj;
+  (void)obj_to;
+}
+
+void obj_to_room(struct obj_data *object, room_rnum room)
+{
+  (void)object;
+  (void)room;
+}
+
+void extract_obj(struct obj_data *obj)
+{
+  (void)obj;
+}
+
+void timer_otrigger(obj_data *obj)
+{
+  (void)obj;
+}
+
+void game_info(const char *messg, ...)
+{
+  (void)messg;
 }
 
 static struct char_data pc;
@@ -41,6 +116,8 @@ void setUp(void)
 
 void tearDown(void)
 {
+  free(GET_TITLE(&pc));
+  GET_TITLE(&pc) = NULL;
 }
 
 static void test_advance_to_target_level_does_not_overshoot_during_happy_hour(void)
@@ -57,21 +134,24 @@ static void test_advance_to_target_level_does_not_overshoot_during_happy_hour(vo
   TEST_ASSERT_EQUAL_INT(target_exp, GET_EXP(&pc));
 }
 
-static void test_demote_reset_and_relevel_does_not_overshoot_during_happy_hour(void)
+static void test_demote_does_not_overshoot_target_level_during_happy_hour(void)
 {
-  int target_exp = level_exp(CLASS_WARRIOR, 5);
+  int target_exp = level_exp(CLASS_WARRIOR, 10);
 
   HAPPY_EXP = 100;
   HAPPY_TIME = 10;
 
-  /* After do_start() resets a demoted player to level 1 / 0 exp, advancing
-   * to the target level must not lift them past it. */
-  GET_LEVEL(&pc) = 1;
-  GET_EXP(&pc) = 0;
+  /* Match do_advance()'s demote path in src/act.wizard.c: do_start() resets
+   * the victim to 1 XP, then do_advance() assigns the requested target level
+   * before calling gain_exp_regardless(). At level 10 with +100% Happy Hour,
+   * the old code awarded 1 + 2 * 499,999 = 999,999 XP and lifted the player
+   * to level 11 instead of leaving them at level 10. */
+  GET_LEVEL(&pc) = 10;
+  GET_EXP(&pc) = 1;
 
   gain_exp_regardless(&pc, target_exp - GET_EXP(&pc));
 
-  TEST_ASSERT_EQUAL_INT(5, GET_LEVEL(&pc));
+  TEST_ASSERT_EQUAL_INT(10, GET_LEVEL(&pc));
   TEST_ASSERT_EQUAL_INT(target_exp, GET_EXP(&pc));
 }
 
@@ -93,7 +173,7 @@ int main(void)
   UNITY_BEGIN();
 
   RUN_TEST(test_advance_to_target_level_does_not_overshoot_during_happy_hour);
-  RUN_TEST(test_demote_reset_and_relevel_does_not_overshoot_during_happy_hour);
+  RUN_TEST(test_demote_does_not_overshoot_target_level_during_happy_hour);
   RUN_TEST(test_negative_gain_is_applied_exactly_and_clamped_at_zero);
 
   return UNITY_END();

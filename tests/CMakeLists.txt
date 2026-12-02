@@ -266,6 +266,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     add_mud_test(test_advance
         ${MUD_SRCDIR}/utils.c
         ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/constants.c
         ${MUD_SRCDIR}/class.c
         ${MUD_SRCDIR}/limits.c
         ${CMAKE_CURRENT_SOURCE_DIR}/test_advance.c

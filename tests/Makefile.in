@@ -101,7 +101,8 @@ test_exp_gain: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
 
 # Section GC drops unrelated limits.c and class.c helpers beyond gain_exp_regardless()/level_exp().
 test_advance: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \
-              $(SRCDIR)/class.c $(SRCDIR)/limits.c test_advance.c
+              $(SRCDIR)/constants.c $(SRCDIR)/class.c $(SRCDIR)/limits.c \
+              test_advance.c
 	$(COMPILE) -ffunction-sections -fdata-sections $(TRIGGER_GC_LDFLAGS) -o $@ $^ $(LIBS)
 
 # Exercises detaching triggers while script_driver_default() or dg_triggers.c
