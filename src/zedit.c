@@ -304,6 +304,36 @@ static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum 
                               "written; see the syslog.\r\n");
 }
 
+/* Return TRUE if the first count saved commands in cmds leave object
+ * obj_rnum loaded in this room (via O, G, E, or P, accounting for
+ * intervening R removals), so a subsequent P targeting arg3 == obj_rnum
+ * still has its named container even when supplied by a mobile's G/E
+ * rather than an O. */
+static int zedit_room_loads_object(const struct reset_com *cmds, int count,
+                                   int obj_rnum)
+{
+  int i, loaded = 0;
+
+  for (i = 0; i < count; i++) {
+    switch (cmds[i].command) {
+    case 'O':
+    case 'G':
+    case 'E':
+    case 'P':
+      if (cmds[i].arg1 == obj_rnum)
+        loaded++;
+      break;
+    case 'R':
+      if (cmds[i].arg2 == obj_rnum && loaded > 0)
+        loaded--;
+      break;
+    default:
+      break;
+    }
+  }
+  return loaded > 0;
+}
+
 /* Save all the information in the player's temporary buffer back into
  * the current zone table. */
 static void zedit_save_internally(struct descriptor_data *d)
@@ -356,7 +386,8 @@ static void zedit_save_internally(struct descriptor_data *d)
           tobj_valid = FALSE;
           continue;
         }
-        if (objloaded) {
+        if (objloaded ||
+            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3)) {
           tmob_valid = FALSE;
           tobj_valid = TRUE;
           num_del = 0;

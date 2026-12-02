@@ -2137,6 +2137,62 @@ static void test_delete_zero_cap_load_removes_conditional_dependents(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
 }
 
+/* 33. Saving zedit keeps P targeting a container supplied by a mobile's G/E */
+static void test_zedit_save_keeps_p_for_mob_carried_container(void)
+{
+  struct descriptor_data *dz = make_builder("BackpackZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mOwner = real_mobile(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[3];
+
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'M'; cmds[0].arg1 = mOwner; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'G'; cmds[1].if_flag = 1; cmds[1].arg1 = oBag; cmds[1].arg2 = 1;
+  cmds[2].command = 'P'; cmds[2].if_flag = 1; cmds[2].arg1 = oKey; cmds[2].arg2 = 1; cmds[2].arg3 = oBag;
+
+  open_zedit(dz, 3000, cmds, 3);
+  OLC_ZONE(dz)->age = 1;
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)oKey, zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
+/* 34. Saving zedit drops P when an intervening R removed the only loaded container */
+static void test_zedit_save_drops_p_after_explicit_r_removes_container(void)
+{
+  struct descriptor_data *dz = make_builder("RemoveContainerZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[3];
+
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'O'; cmds[0].arg1 = oChest; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'R'; cmds[1].arg1 = r3000;  cmds[1].arg2 = oChest;
+  cmds[2].command = 'P'; cmds[2].if_flag = 0;   cmds[2].arg1 = oKey; cmds[2].arg2 = 1; cmds[2].arg3 = oChest;
+
+  open_zedit(dz, 3000, cmds, 3);
+  OLC_ZONE(dz)->age = 1;
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2172,5 +2228,7 @@ int main(void)
   RUN_TEST(test_oedit_delete_outer_container_removes_nested_conditional_p);
   RUN_TEST(test_zedit_save_preserves_unconditional_tv_after_boot_disabled_star);
   RUN_TEST(test_delete_zero_cap_load_removes_conditional_dependents);
+  RUN_TEST(test_zedit_save_keeps_p_for_mob_carried_container);
+  RUN_TEST(test_zedit_save_drops_p_after_explicit_r_removes_container);
   return UNITY_END();
 }
