@@ -429,6 +429,42 @@ int copy_object_main(struct obj_data *to, struct obj_data *from, int free_object
   return TRUE;
 }
 
+/* After removing an O/G/E/P command at pos that produced removed_obj, remove
+ * dependent OBJ_TRIGGER T/V commands and any chained conditional P commands
+ * whose container arg3 was supplied by removed_obj (or a further removed
+ * conditional P), scanning past non-OBJ_TRIGGER T/V (such as WLD_TRIGGER) and
+ * '*' until reset_zone()'s tobj/conditional chain breaks. */
+static void delete_dependent_obj_cmds(struct zone_data *zone, int pos,
+                                      int removed_obj)
+{
+  int scan = pos;
+  int *del_containers = NULL, num_del = 0, cap_del = 0;
+
+  zone_rnum_list_add(&del_containers, &num_del, &cap_del, removed_obj);
+
+  while (zone->cmd[scan].command != 'S') {
+    char cmd = zone->cmd[scan].command;
+
+    if (cmd == 'T' || cmd == 'V') {
+      if (zone->cmd[scan].arg1 == OBJ_TRIGGER)
+        delete_zone_command(zone, scan);
+      else
+        scan++;
+    } else if (cmd == 'P' && zone->cmd[scan].if_flag &&
+               zone_rnum_list_contains(del_containers, num_del,
+                                       zone->cmd[scan].arg3)) {
+      zone_rnum_list_add(&del_containers, &num_del, &cap_del,
+                         zone->cmd[scan].arg1);
+      delete_zone_command(zone, scan);
+    } else if (cmd == '*') {
+      scan++;
+    } else {
+      break;
+    }
+  }
+  free(del_containers);
+}
+
 int delete_object(obj_rnum rnum)
 {
   obj_rnum i;
@@ -533,7 +569,10 @@ int delete_object(obj_rnum rnum)
       switch (ZCMD(zone, cmd_no).command) {
       case 'P':
         if (ZCMD(zone, cmd_no).arg3 == rnum) {
+          int removed_obj = ZCMD(zone, cmd_no).arg1;
+
           delete_zone_command(&zone_table[zone], cmd_no);
+          delete_dependent_obj_cmds(&zone_table[zone], cmd_no, removed_obj);
           zone_touched = TRUE;
           /* The next command has slid into this slot, so do not advance
            * past it -- and it is not the 'P' the fallthrough below expects,
@@ -549,7 +588,10 @@ int delete_object(obj_rnum rnum)
       case 'G':
       case 'E':
         if (ZCMD(zone, cmd_no).arg1 == rnum) {
+          int removed_obj = ZCMD(zone, cmd_no).arg1;
+
           delete_zone_command(&zone_table[zone], cmd_no);
+          delete_dependent_obj_cmds(&zone_table[zone], cmd_no, removed_obj);
           zone_touched = TRUE;
           cmd_no--;
         } else if (ZCMD(zone, cmd_no).arg1 > rnum) {
