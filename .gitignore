@@ -105,6 +105,7 @@ tests/test_lists
 tests/test_handler
 tests/test_quest
 tests/test_exp_gain
+tests/test_advance
 tests/test_shop
 tests/test_areas
 tests/test_mail
