@@ -268,6 +268,18 @@ extern const char *nrm, *grn, *cyn, *yel;
 #define ZEDIT_LEV_MAX           25
 #define ZEDIT_ZONE_CLAIM        26
 
+/* True while OLC_VAL(d) names an active reset command cursor in CON_ZEDIT. */
+static inline int zedit_is_editing_command(int mode)
+{
+  return (mode == ZEDIT_COMMAND_TYPE ||
+          mode == ZEDIT_IF_FLAG ||
+          mode == ZEDIT_ARG1 ||
+          mode == ZEDIT_ARG2 ||
+          mode == ZEDIT_ARG3 ||
+          mode == ZEDIT_SARG1 ||
+          mode == ZEDIT_SARG2);
+}
+
 /* Submodes of MEDIT connectedness. */
 #define MEDIT_MAIN_MENU            	0
 #define MEDIT_KEYWORD               1
@@ -455,6 +467,7 @@ ACMD(do_oasis_redit);
 /* public functions from sedit.c */
 void sedit_setup_existing(struct descriptor_data *d, int rnum);
 void sedit_save_internally(struct descriptor_data *d);
+void sedit_products_menu(struct descriptor_data *d);
 void sedit_parse(struct descriptor_data *d, char *arg);
 ACMD(do_oasis_sedit);
 

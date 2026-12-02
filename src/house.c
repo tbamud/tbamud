@@ -530,7 +530,7 @@ static void hcontrol_build_house(struct char_data *ch, char *arg)
     send_to_char(ch, "'%s' is not a valid direction.\r\n", arg1);
     return;
   }
-  if (TOROOM(real_house, exit_num) == NOWHERE) {
+  if (exit_num >= DIR_COUNT || TOROOM(real_house, exit_num) == NOWHERE) {
     send_to_char(ch, "There is no exit %s from room %d.\r\n", dirs[exit_num], virt_house);
     return;
   }
