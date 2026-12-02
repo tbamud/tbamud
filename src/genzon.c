@@ -17,6 +17,76 @@
 /* local functions */
 static void remove_cmd_from_list(struct reset_com **list, int pos);
 
+static unsigned long next_zone_cmd_id = 0;
+void (*genzon_on_live_cmd_deleted)(zone_rnum znum, unsigned long cmd_id) = NULL;
+
+unsigned long genzon_next_cmd_id(void)
+{
+  if (++next_zone_cmd_id == 0)
+    next_zone_cmd_id = 1;
+  return next_zone_cmd_id;
+}
+
+void zone_room_group_init(struct zone_room_group_state *st)
+{
+  st->cmd_room = NOWHERE;
+  st->mob_room = NOWHERE;
+  st->tmob_room = NOWHERE;
+  st->tobj_room = NOWHERE;
+}
+
+/* Classify which room owns cmd while mirroring reset_zone()'s mob/tmob/tobj
+ * registers so G/E, conditional P, and MOB/OBJ T/V stay grouped with their
+ * owning load rather than drifting onto whatever room preceded them. */
+room_rnum zone_room_group_step(struct zone_room_group_state *st,
+                               const struct reset_com *cmd)
+{
+  room_rnum owner;
+
+  switch (cmd->command) {
+  case 'M':
+    st->cmd_room = (room_rnum)cmd->arg3;
+    st->mob_room = st->cmd_room;
+    st->tmob_room = st->cmd_room;
+    st->tobj_room = NOWHERE;
+    return st->cmd_room;
+  case 'O':
+    st->cmd_room = (room_rnum)cmd->arg3;
+    st->tmob_room = NOWHERE;
+    st->tobj_room = st->cmd_room;
+    return st->cmd_room;
+  case 'G':
+  case 'E':
+    owner = (st->mob_room != NOWHERE) ? st->mob_room : st->cmd_room;
+    st->tmob_room = NOWHERE;
+    st->tobj_room = owner;
+    return owner;
+  case 'P':
+    owner = (cmd->if_flag && st->tobj_room != NOWHERE)
+              ? st->tobj_room
+              : st->cmd_room;
+    st->tmob_room = NOWHERE;
+    st->tobj_room = owner;
+    return owner;
+  case 'T':
+  case 'V':
+    st->cmd_room = (room_rnum)cmd->arg3;
+    if (cmd->arg1 == MOB_TRIGGER && st->tmob_room != NOWHERE)
+      return st->tmob_room;
+    if (cmd->arg1 == OBJ_TRIGGER && st->tobj_room != NOWHERE)
+      return st->tobj_room;
+    return st->cmd_room;
+  case 'D':
+  case 'R':
+    st->cmd_room = (room_rnum)cmd->arg1;
+    st->tmob_room = NOWHERE;
+    st->tobj_room = NOWHERE;
+    return st->cmd_room;
+  default:
+    return st->cmd_room;
+  }
+}
+
 /* real zone of room/mobile/object/shop given */
 zone_rnum real_zone_by_thing(room_vnum vznum)
 {
@@ -431,26 +501,16 @@ int remove_world_index(int znum, const char *type)
 
 void remove_room_zone_commands(zone_rnum zone, room_rnum room_num)
 {
-  int subcmd = 0, cmd_room = -2;
+  int subcmd = 0;
+  struct zone_room_group_state st;
+
+  zone_room_group_init(&st);
 
   /* Delete all entries in zone_table that relate to this room so we can add
    * all the ones we have in their place. */
   while (zone_table[zone].cmd[subcmd].command != 'S') {
-    switch (zone_table[zone].cmd[subcmd].command) {
-    case 'M':
-    case 'O':
-    case 'T':
-    case 'V':
-      cmd_room = zone_table[zone].cmd[subcmd].arg3;
-      break;
-    case 'D':
-    case 'R':
-      cmd_room = zone_table[zone].cmd[subcmd].arg1;
-      break;
-    default:
-      break;
-    }
-    if (cmd_room == room_num)
+    room_rnum owner = zone_room_group_step(&st, &zone_table[zone].cmd[subcmd]);
+    if (owner == room_num)
       remove_cmd_from_list(&zone_table[zone].cmd, subcmd);
     else
       subcmd++;
@@ -762,6 +822,17 @@ void delete_zone_command(struct zone_data *zone, int pos)
     return;
 
   /* Ok, let's zap it. */
+  if (zone_table && zone >= zone_table &&
+      zone <= zone_table + top_of_zone_table) {
+    zone_rnum znum = (zone_rnum)(zone - zone_table);
+    unsigned long removed_id = zone->cmd[pos].cmd_id;
+
+    remove_cmd_from_list(&zone->cmd, pos);
+    if (removed_id != 0 && genzon_on_live_cmd_deleted)
+      genzon_on_live_cmd_deleted(znum, removed_id);
+    return;
+  }
+
   remove_cmd_from_list(&zone->cmd, pos);
 }
 

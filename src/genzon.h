@@ -12,6 +12,19 @@
 #ifndef _GENZON_H_
 #define _GENZON_H_
 
+struct zone_room_group_state {
+  room_rnum cmd_room;
+  room_rnum mob_room;
+  room_rnum tmob_room;
+  room_rnum tobj_room;
+};
+
+void zone_room_group_init(struct zone_room_group_state *st);
+room_rnum zone_room_group_step(struct zone_room_group_state *st,
+                               const struct reset_com *cmd);
+unsigned long genzon_next_cmd_id(void);
+extern void (*genzon_on_live_cmd_deleted)(zone_rnum znum, unsigned long cmd_id);
+
 zone_rnum create_new_zone(zone_vnum vzone_num, room_vnum bottom, room_vnum top, const char **error);
 void remove_room_zone_commands(zone_rnum zone, room_rnum room_num);
 int save_zone(zone_rnum zone_num);

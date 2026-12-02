@@ -224,6 +224,7 @@ struct reset_com {
    char	orig_cmd;  /* command disabled in-place in zedit   */
 
    bool if_flag;	/* if TRUE: exe only if preceding exe'd */
+   unsigned long cmd_id; /* monotonic id linking live cmd & zedit draft */
    int	arg1;		/*                                      */
    int	arg2;		/* Arguments to the command             */
    int	arg3;		/*                                      */
