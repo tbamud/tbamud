@@ -279,7 +279,7 @@ static void test_export_zone_preserves_diagonal_door_and_reset_when_diagonals_di
     read_file("world/export/30.wld", result, sizeof(result));
     strip_cr(result);
     TEST_ASSERT_NOT_NULL(strstr(result, "D7\nA diagonal path.\n~\ngate~\n1 3001 3001\n"));
-    TEST_ASSERT_NOT_NULL(strstr(result, "D9\nA foreign tunnel.\n~\nportal~\n1 "));
+    TEST_ASSERT_NOT_NULL(strstr(result, "D9\nA foreign tunnel.\n~\nportal~\n1 ZZ05 ZZ00\n"));
 
     read_file("world/export/30.info", result, sizeof(result));
     strip_cr(result);
