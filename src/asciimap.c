@@ -243,7 +243,7 @@ static void MapArea(room_rnum room, struct char_data *ch, int x, int y, int min,
   if ( (x < min) || ( y < min) || ( x > max ) || ( y > max) ) return;
 
   /* Check for exits */
-  for ( door = 0; door < MAX_MAP_DIR; door++ ) {
+  for ( door = 0; door < DIR_COUNT; door++ ) {
 
     if( door < MAX_MAP_FOLLOW &&
         xpos+door_offsets[door][0] >= 0 &&

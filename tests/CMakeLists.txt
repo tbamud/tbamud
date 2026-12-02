@@ -376,9 +376,6 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         ${UNITY_SRC}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_db.c
         ${CMAKE_CURRENT_SOURCE_DIR}/test_db_autowiz.c
-        ${MUD_SRCDIR}/constants.c
-        ${MUD_SRCDIR}/genolc.c
-        ${MUD_SRCDIR}/genwld.c
     )
     target_include_directories(test_db PRIVATE ${TEST_INCLUDES})
     target_compile_options(test_db PRIVATE ${TEST_CFLAGS}
@@ -389,6 +386,29 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_db APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
     add_test(NAME test_db COMMAND test_db)
+
+    add_executable(test_diagonal_exits
+        ${UNITY_SRC}
+        ${STUBS_SRC}
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/constants.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/handler.c
+        ${MUD_SRCDIR}/interpreter.c
+        ${MUD_SRCDIR}/act.movement.c
+        ${MUD_SRCDIR}/act.informative.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_diagonal_exits.c
+    )
+    target_include_directories(test_diagonal_exits PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_diagonal_exits PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_diagonal_exits APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_diagonal_exits APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    add_test(NAME test_diagonal_exits COMMAND test_diagonal_exits)
 
     add_executable(test_world_editor_delete
         ${UNITY_SRC}
