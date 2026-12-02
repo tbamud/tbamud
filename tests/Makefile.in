@@ -292,9 +292,10 @@ ifeq ($(shell uname -s),Darwin)
 SAVER_LDFLAGS = -Wl,-dead_strip
 endif
 test_genolc_savers: $(UNITY_SRC) test_genolc_savers.c \
-                    $(SRCDIR)/genmob.c $(SRCDIR)/genobj.c $(SRCDIR)/genwld.c \
+                    $(SRCDIR)/constants.c $(SRCDIR)/genmob.c \
+                    $(SRCDIR)/genobj.c $(SRCDIR)/genwld.c \
                     $(SRCDIR)/genolc.c $(SRCDIR)/genzon.c
-	$(COMPILE) -ffunction-sections -fdata-sections -o $@ $^ $(SAVER_LDFLAGS) $(LIBS)
+	$(COMPILE) -ffunction-sections -fdata-sections -o $@ $(filter-out $(SRCDIR)/genolc.c,$^) $(SAVER_LDFLAGS) $(LIBS)
 
 # test_boards.c includes boards.c to reach board state and wrap write/install calls.
 test_boards: $(UNITY_SRC) $(STUBS_SRC) $(UTILS_SRC) \

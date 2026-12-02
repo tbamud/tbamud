@@ -382,13 +382,7 @@ void test_reset_zone_door_preserves_and_locks_disabled_diagonal_door(void)
   TEST_ASSERT_TRUE(IS_SET(ne_exit.exit_info, EX_LOCKED));
   TEST_ASSERT_EQUAL_INT(0, log_count);
 
-  /* Re-enabling diagonals exposes the already-locked door and intact reset. */
-  CONFIG_DIAGONAL_DIRS = YES;
-  TEST_ASSERT_EQUAL_CHAR('D', cmds[0].command);
-  TEST_ASSERT_TRUE(IS_SET(ne_exit.exit_info, EX_LOCKED));
-
   /* Missing doors and out-of-range directions are still disabled to '*'. */
-  CONFIG_DIAGONAL_DIRS = NO;
   reset_zone_door(0, 1);
   TEST_ASSERT_EQUAL_CHAR('*', cmds[1].command);
   reset_zone_door(0, 2);

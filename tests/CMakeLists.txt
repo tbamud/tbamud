@@ -353,10 +353,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     add_executable(test_genolc_savers
         ${UNITY_SRC}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_genolc_savers.c
+        ${MUD_SRCDIR}/constants.c
         ${MUD_SRCDIR}/genmob.c
         ${MUD_SRCDIR}/genobj.c
         ${MUD_SRCDIR}/genwld.c
-        ${MUD_SRCDIR}/genolc.c
         ${MUD_SRCDIR}/genzon.c
     )
     target_include_directories(test_genolc_savers PRIVATE ${TEST_INCLUDES})

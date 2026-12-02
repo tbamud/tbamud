@@ -1113,10 +1113,10 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       break;
     case 'D':
       pos = atoi(arg);
-      /* Count directions.  reset_zone() refuses anything >= DIR_COUNT, so
-       * accepting DIR_COUNT itself only buys the builder a command that is
-       * disabled at the next reset -- and with the diagonals configured on,
-       * an index one past dir_option[] and past the end of dirs[]. */
+      /* Only offer active directions.  reset_zone() keeps existing diagonal D
+       * commands while diagonals are off, but new ones shouldn't target an
+       * inactive exit -- and with diagonals on, DIR_COUNT itself is one past
+       * dir_option[] and past the end of dirs[]. */
       if (pos < 0 || pos >= DIR_COUNT)
 	write_to_output(d, "Try again : ");
       else {

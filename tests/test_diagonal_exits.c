@@ -92,6 +92,7 @@ void setUp(void)
   IN_ROOM(&actor) = 1;
 
   CONFIG_DIAGONAL_DIRS = NO;
+  CONFIG_OK = "Okay.\r\n";
 }
 
 void tearDown(void)
