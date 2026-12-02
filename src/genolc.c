@@ -852,7 +852,7 @@ static int count_zone_keys(zone_rnum zrnum)
     if (rnum == NOWHERE)
       continue;
 
-    for (j = 0; j < DIR_COUNT; j++) {
+    for (j = 0; j < NUM_OF_DIRS; j++) {
       struct room_direction_data *pexit = R_EXIT(&world[rnum], j);
 
       if (pexit && key_is_foreign(pexit->key, zrnum))
@@ -872,7 +872,7 @@ static int count_zone_exits(zone_rnum zrnum)
     if (rnum == NOWHERE)
       continue;
 
-    for (j = 0; j < DIR_COUNT; j++) {
+    for (j = 0; j < NUM_OF_DIRS; j++) {
       struct room_direction_data *pexit = R_EXIT(&world[rnum], j);
 
       if (!pexit || pexit->to_room == NOWHERE)
@@ -932,7 +932,7 @@ static int export_info_file(zone_rnum zrnum, const struct export_fmt *fmt)
 
       room = &world[rnum];
 
-      for (j = 0; j < DIR_COUNT; j++) {
+      for (j = 0; j < NUM_OF_DIRS; j++) {
         if (!R_EXIT(room, j))
           continue;
 
@@ -961,7 +961,7 @@ static int export_info_file(zone_rnum zrnum, const struct export_fmt *fmt)
       if (rnum == NOWHERE)
         continue;
 
-      for (j = 0; j < DIR_COUNT; j++) {
+      for (j = 0; j < NUM_OF_DIRS; j++) {
         struct room_direction_data *pexit = R_EXIT(&world[rnum], j);
 
         if (!pexit || !key_is_foreign(pexit->key, zrnum))
@@ -1475,8 +1475,9 @@ static int export_save_rooms(zone_rnum zrnum, const struct export_fmt *fmt)
                 room->room_flags[2], room->room_flags[3], room->sector_type
       );
 
-      /* Now you write out the exits for the room. */
-      for (j = 0; j < DIR_COUNT; j++) {
+      /* Write out all NUM_OF_DIRS exits so diagonal exits match exported zone
+       * door resets even when diagonals are temporarily disabled. */
+      for (j = 0; j < NUM_OF_DIRS; j++) {
 	if (R_EXIT(room, j)) {
 	  int dflag;
 	  if (R_EXIT(room, j)->general_description) {

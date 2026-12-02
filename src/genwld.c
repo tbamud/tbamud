@@ -421,8 +421,9 @@ int save_rooms(zone_rnum rzone)
 
   fprintf(sf, "%s", convert_from_tabs(buf2));
  
-      /* Now you write out the exits for the room. */
-      for (j = 0; j < DIR_COUNT; j++) {
+      /* Write out all NUM_OF_DIRS exits so diagonal exits are not lost on disk
+       * when diagonals are temporarily disabled via cedit. */
+      for (j = 0; j < NUM_OF_DIRS; j++) {
 	if (R_EXIT(room, j)) {
 	  int dflag;
 	  if (R_EXIT(room, j)->general_description) {

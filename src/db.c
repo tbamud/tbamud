@@ -1539,12 +1539,13 @@ void setup_dir(FILE *fl, int room, int dir)
     return;
   }
 
-  if (!CONFIG_DIAGONAL_DIRS && IS_DIAGONAL(dir)) {
-    log("Warning: Diagonal direction disabled: %s", buf2);
-    free(general_description);
-    free(keyword);
-    return;
-  }
+  /* Keep diagonal exits in memory even when diagonals are disabled so saving
+   * the zone later does not strip them from disk.  Movement, door/look
+   * commands, house creation, and map rendering still enforce
+   * CONFIG_DIAGONAL_DIRS / DIR_COUNT, while zone door resets still apply to
+   * the retained door. */
+  if (!CONFIG_DIAGONAL_DIRS && IS_DIAGONAL(dir))
+    log("Warning: Diagonal direction disabled (loaded inactive): %s", buf2);
 
   /* A second D block for the same direction would otherwise drop the
    * first one's struct and both of its strings on the floor. */
@@ -2870,6 +2871,39 @@ static void log_zone_error(zone_rnum zone, int cmd_no, const char *message)
 	ZCMD.command, zone_table[zone].number, ZCMD.line);
 }
 
+/* Validate against NUM_OF_DIRS so door resets on retained diagonal exits are
+ * applied and preserved (not rewritten to '*') while diagonals are disabled. */
+static void reset_zone_door(zone_rnum zone, int cmd_no)
+{
+  if (ZCMD.arg2 < 0 || ZCMD.arg2 >= NUM_OF_DIRS ||
+      (world[ZCMD.arg1].dir_option[ZCMD.arg2] == NULL)) {
+    char error[MAX_INPUT_LENGTH];
+    snprintf(error, sizeof(error), "door does not exist in room %d - dir %d, command disabled", world[ZCMD.arg1].number, ZCMD.arg2);
+    log_zone_error(zone, cmd_no, error);
+    ZCMD.command = '*';
+  } else
+    switch (ZCMD.arg3) {
+    case 0:
+      REMOVE_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
+		 EX_LOCKED);
+      REMOVE_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
+		 EX_CLOSED);
+      break;
+    case 1:
+      SET_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
+	      EX_CLOSED);
+      REMOVE_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
+		 EX_LOCKED);
+      break;
+    case 2:
+      SET_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
+	      EX_LOCKED);
+      SET_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
+	      EX_CLOSED);
+      break;
+    }
+}
+
 #define ZONE_ERROR(message) \
 	{ log_zone_error(zone, cmd_no, message); last_cmd = 0; }
 
@@ -3008,33 +3042,7 @@ void reset_zone(zone_rnum zone)
 
 
     case 'D':			/* set state of door */
-      if (ZCMD.arg2 < 0 || ZCMD.arg2 >= DIR_COUNT ||
-	  (world[ZCMD.arg1].dir_option[ZCMD.arg2] == NULL)) {
-        char error[MAX_INPUT_LENGTH];
-        snprintf(error, sizeof(error), "door does not exist in room %d - dir %d, command disabled",  world[ZCMD.arg1].number, ZCMD.arg2);
-	ZONE_ERROR(error);
-	ZCMD.command = '*';
-      } else
-	switch (ZCMD.arg3) {
-	case 0:
-	  REMOVE_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
-		     EX_LOCKED);
-	  REMOVE_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
-		     EX_CLOSED);
-	  break;
-	case 1:
-	  SET_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
-		  EX_CLOSED);
-	  REMOVE_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
-		     EX_LOCKED);
-	  break;
-	case 2:
-	  SET_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
-		  EX_LOCKED);
-	  SET_BIT(world[ZCMD.arg1].dir_option[ZCMD.arg2]->exit_info,
-		  EX_CLOSED);
-	  break;
-	}
+      reset_zone_door(zone, cmd_no);
       last_cmd = 1;
       tmob = NULL;
       tobj = NULL;
