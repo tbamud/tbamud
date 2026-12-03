@@ -777,6 +777,14 @@ static EVENTFUNC(trig_wait_event)
   }
 #endif
 
+  if (type == MOB_TRIGGER && DEAD((char_data *) go)) {
+    free_varlist(GET_TRIG_VARS(trig));
+    GET_TRIG_VARS(trig) = NULL;
+    if (!IS_NPC((char_data *) go))
+      GET_TRIG_DEPTH(trig) = 0;
+    return 0;
+  }
+
   script_driver(&go, trig, type, TRIG_RESTART);
 
   /* Do not reenqueue*/

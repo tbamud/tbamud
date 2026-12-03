@@ -368,6 +368,7 @@ void push_trig_walk(struct trig_walk_guard *guard, struct trig_data **next_ptr);
 void pop_trig_walk(struct trig_walk_guard *guard);
 void free_trigger(trig_data *trig);
 void extract_trigger(struct trig_data *trig);
+void clear_script_waits(struct script_data *sc);
 void extract_script_triggers(struct script_data *sc);
 void extract_script(void *thing, int type);
 void extract_script_mem(struct script_memory *sc);
