@@ -2283,6 +2283,145 @@ static void test_zedit_save_drops_p_after_explicit_r_removes_container(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
 }
 
+/* 36. Saving zedit drops P targeting a nested container whose outer container was removed by R */
+static void test_zedit_save_drops_nested_p_when_r_removes_outer_container(void)
+{
+  struct descriptor_data *dz = make_builder("NestedRemoveZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[4];
+
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'O'; cmds[0].arg1 = oChest; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'P'; cmds[1].if_flag = 1;   cmds[1].arg1 = oBag; cmds[1].arg2 = 1; cmds[1].arg3 = oChest;
+  cmds[2].command = 'R'; cmds[2].arg1 = r3000;  cmds[2].arg2 = oChest;
+  cmds[3].command = 'P'; cmds[3].if_flag = 0;   cmds[3].arg1 = oKey; cmds[3].arg2 = 1; cmds[3].arg3 = oBag;
+
+  open_zedit(dz, 3000, cmds, 4);
+  OLC_ZONE(dz)->age = 1;
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
+/* 37. Saving zedit drops P when the only container load has max count 0 */
+static void test_zedit_save_drops_p_after_zero_cap_container_load(void)
+{
+  struct descriptor_data *dz = make_builder("ZeroCapContainerZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mOwner = real_mobile(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[3];
+
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'M'; cmds[0].arg1 = mOwner; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'G'; cmds[1].if_flag = 1;   cmds[1].arg1 = oBag; cmds[1].arg2 = 0;
+  cmds[2].command = 'P'; cmds[2].if_flag = 0;   cmds[2].arg1 = oKey; cmds[2].arg2 = 1; cmds[2].arg3 = oBag;
+
+  open_zedit(dz, 3000, cmds, 3);
+  OLC_ZONE(dz)->age = 1;
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
+/* 38. Saving zedit keeps P when R cannot reach a carried container or is skipped by if_flag */
+static void test_zedit_save_keeps_p_when_r_cannot_remove_carried_or_skipped_container(void)
+{
+  struct descriptor_data *dz1 = make_builder("CarriedRZedit");
+  struct descriptor_data *dz2 = make_builder("SkippedRZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mOwner = real_mobile(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds1[4];
+  struct reset_com cmds2[4];
+
+  /* M -> G(bag) -> R(bag) -> P(key->bag): R only touches floor objects. */
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'M'; cmds1[0].arg1 = mOwner; cmds1[0].arg2 = 1; cmds1[0].arg3 = r3000;
+  cmds1[1].command = 'G'; cmds1[1].if_flag = 1;   cmds1[1].arg1 = oBag; cmds1[1].arg2 = 1;
+  cmds1[2].command = 'R'; cmds1[2].arg1 = r3000;  cmds1[2].arg2 = oBag;
+  cmds1[3].command = 'P'; cmds1[3].if_flag = 0;   cmds1[3].arg1 = oKey; cmds1[3].arg2 = 1; cmds1[3].arg3 = oBag;
+
+  open_zedit(dz1, 3000, cmds1, 4);
+  OLC_ZONE(dz1)->age = 1;
+  feed_zedit(dz1, "q");
+  feed_zedit(dz1, "y");
+  TEST_ASSERT_NULL(dz1->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[3].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+
+  /* O(chest) -> * -> R(chest, if_flag=1) -> P(key->chest): R is skipped after '*'. */
+  memset(cmds2, 0, sizeof(cmds2));
+  cmds2[0].command = 'O'; cmds2[0].arg1 = oChest; cmds2[0].arg2 = 1; cmds2[0].arg3 = r3000;
+  cmds2[1].command = '*';
+  cmds2[2].command = 'R'; cmds2[2].if_flag = 1;   cmds2[2].arg1 = r3000; cmds2[2].arg2 = oChest;
+  cmds2[3].command = 'P'; cmds2[3].if_flag = 0;   cmds2[3].arg1 = oKey;  cmds2[3].arg2 = 1; cmds2[3].arg3 = oChest;
+
+  open_zedit(dz2, 3000, cmds2, 4);
+  OLC_ZONE(dz2)->age = 1;
+  feed_zedit(dz2, "q");
+  feed_zedit(dz2, "y");
+  TEST_ASSERT_NULL(dz2->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('*', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[3].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+}
+
+/* 39. Saving zedit drops P for a removed container even after an unrelated O sets objloaded */
+static void test_zedit_save_drops_p_for_removed_target_even_after_unrelated_o(void)
+{
+  struct descriptor_data *dz = make_builder("RemovedThenOtherOZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oLamp = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[4];
+
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'O'; cmds[0].arg1 = oChest; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'R'; cmds[1].arg1 = r3000;  cmds[1].arg2 = oChest;
+  cmds[2].command = 'O'; cmds[2].arg1 = oLamp;  cmds[2].arg2 = 1; cmds[2].arg3 = r3000;
+  cmds[3].command = 'P'; cmds[3].if_flag = 0;   cmds[3].arg1 = oKey; cmds[3].arg2 = 1; cmds[3].arg3 = oChest;
+
+  open_zedit(dz, 3000, cmds, 4);
+  OLC_ZONE(dz)->age = 1;
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2321,5 +2460,9 @@ int main(void)
   RUN_TEST(test_redit_exit_key_validates_input_and_preserves_on_blank);
   RUN_TEST(test_zedit_save_keeps_p_for_mob_carried_container);
   RUN_TEST(test_zedit_save_drops_p_after_explicit_r_removes_container);
+  RUN_TEST(test_zedit_save_drops_nested_p_when_r_removes_outer_container);
+  RUN_TEST(test_zedit_save_drops_p_after_zero_cap_container_load);
+  RUN_TEST(test_zedit_save_keeps_p_when_r_cannot_remove_carried_or_skipped_container);
+  RUN_TEST(test_zedit_save_drops_p_for_removed_target_even_after_unrelated_o);
   return UNITY_END();
 }

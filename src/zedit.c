@@ -304,34 +304,138 @@ static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum 
                               "written; see the syslog.\r\n");
 }
 
-/* Return TRUE if the first count saved commands in cmds leave object
- * obj_rnum loaded in this room (via O, G, E, or P, accounting for
- * intervening R removals), so a subsequent P targeting arg3 == obj_rnum
- * still has its named container even when supplied by a mobile's G/E
- * rather than an O. */
-static int zedit_room_loads_object(const struct reset_com *cmds, int count,
-                                   int obj_rnum)
+enum zedit_room_obj_state {
+  ZEDIT_OBJ_NONE = 0,
+  ZEDIT_OBJ_PRESENT,
+  ZEDIT_OBJ_REMOVED
+};
+
+struct zedit_loaded_obj {
+  int rnum;
+  int parent;
+  bool on_floor;
+  bool alive;
+};
+
+/* Inspect the first count saved commands in cmds (which hold exactly this
+ * room's already-saved commands, because remove_room_zone_commands() strips
+ * the room first and zedit_save_internally() re-inserts at pos++ from 0)
+ * and report whether obj_rnum is currently loaded, was loaded and removed
+ * by an intervening R, or was never loaded in this room. */
+static enum zedit_room_obj_state
+zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
 {
-  int i, loaded = 0;
+  struct zedit_loaded_obj *objs;
+  int i, j, k, num_objs = 0;
+  int last_cmd = 0;
+  bool has_mob = FALSE, removed = FALSE;
+
+  if (obj_rnum == NOTHING || count <= 0)
+    return ZEDIT_OBJ_NONE;
+
+  CREATE(objs, struct zedit_loaded_obj, count);
 
   for (i = 0; i < count; i++) {
+    if (cmds[i].if_flag && !last_cmd)
+      continue;
+
     switch (cmds[i].command) {
+    case '*':
+      last_cmd = 0;
+      break;
+    case 'M':
+      if (cmds[i].arg2 > 0) {
+        has_mob = TRUE;
+        last_cmd = 1;
+      } else {
+        last_cmd = 0;
+      }
+      break;
     case 'O':
+      if (cmds[i].arg2 > 0) {
+        objs[num_objs].rnum = cmds[i].arg1;
+        objs[num_objs].parent = -1;
+        objs[num_objs].on_floor = TRUE;
+        objs[num_objs].alive = TRUE;
+        num_objs++;
+        last_cmd = 1;
+      } else {
+        last_cmd = 0;
+      }
+      break;
     case 'G':
     case 'E':
+      if (!has_mob) {
+        last_cmd = 0;
+        break;
+      }
+      if (cmds[i].arg2 > 0) {
+        objs[num_objs].rnum = cmds[i].arg1;
+        objs[num_objs].parent = -1;
+        objs[num_objs].on_floor = FALSE;
+        objs[num_objs].alive = TRUE;
+        num_objs++;
+        last_cmd = 1;
+      } else {
+        last_cmd = 0;
+      }
+      break;
     case 'P':
-      if (cmds[i].arg1 == obj_rnum)
-        loaded++;
+      if (cmds[i].arg2 > 0) {
+        int parent = -1;
+        for (j = num_objs - 1; j >= 0; j--) {
+          if (objs[j].alive && objs[j].rnum == cmds[i].arg3) {
+            parent = j;
+            break;
+          }
+        }
+        objs[num_objs].rnum = cmds[i].arg1;
+        objs[num_objs].parent = parent;
+        objs[num_objs].on_floor = FALSE;
+        objs[num_objs].alive = TRUE;
+        num_objs++;
+        last_cmd = 1;
+      } else {
+        last_cmd = 0;
+      }
       break;
     case 'R':
-      if (cmds[i].arg2 == obj_rnum && loaded > 0)
-        loaded--;
+      /* R only removes from world[room].contents (floor loads) and
+       * extract_obj() recursively extracts any objects nested inside it. */
+      for (j = num_objs - 1; j >= 0; j--) {
+        if (objs[j].alive && objs[j].on_floor && objs[j].rnum == cmds[i].arg2) {
+          objs[j].alive = FALSE;
+          for (k = j + 1; k < num_objs; k++) {
+            if (objs[k].alive && objs[k].parent >= 0 && !objs[objs[k].parent].alive)
+              objs[k].alive = FALSE;
+          }
+          break;
+        }
+      }
+      last_cmd = 1;
+      break;
+    case 'D':
+    case 'T':
+    case 'V':
+      last_cmd = 1;
       break;
     default:
       break;
     }
   }
-  return loaded > 0;
+
+  for (i = 0; i < num_objs; i++) {
+    if (objs[i].rnum == obj_rnum) {
+      if (objs[i].alive) {
+        free(objs);
+        return ZEDIT_OBJ_PRESENT;
+      }
+      removed = TRUE;
+    }
+  }
+
+  free(objs);
+  return removed ? ZEDIT_OBJ_REMOVED : ZEDIT_OBJ_NONE;
 }
 
 /* Save all the information in the player's temporary buffer back into
@@ -386,12 +490,16 @@ static void zedit_save_internally(struct descriptor_data *d)
           tobj_valid = FALSE;
           continue;
         }
-        if (objloaded ||
-            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3)) {
-          tmob_valid = FALSE;
-          tobj_valid = TRUE;
-          num_del = 0;
-          break;
+        {
+          enum zedit_room_obj_state target_state =
+            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3);
+          if (target_state == ZEDIT_OBJ_PRESENT ||
+              (objloaded && target_state != ZEDIT_OBJ_REMOVED)) {
+            tmob_valid = FALSE;
+            tobj_valid = TRUE;
+            num_del = 0;
+            break;
+          }
         }
         write_to_output(d, "Put command not saved since another object was not loaded first.\r\n");
         tmob_valid = FALSE;
