@@ -2137,6 +2137,96 @@ static void test_delete_zero_cap_load_removes_conditional_dependents(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
 }
 
+/* 33. REDIT_EXIT_KEY preserves key on blank input and rejects malformed/out-of-range input */
+static void test_redit_exit_key_validates_input_and_preserves_on_blank(void)
+{
+  struct descriptor_data *d = make_builder("KeyBuilder");
+  room_rnum r3000 = real_room(3000);
+
+  open_redit(d, 3000);
+
+  /* Open north exit menu and set a valid key vnum. */
+  feed_redit(d, "5");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_MENU, OLC_MODE(d));
+  TEST_ASSERT_NOT_NULL(OLC_ROOM(d)->dir_option[NORTH]);
+
+  feed_redit(d, "4");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_KEY, OLC_MODE(d));
+  feed_redit(d, "3010");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_MENU, OLC_MODE(d));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  /* Blank / whitespace input leaves the configured key intact and returns to the menu. */
+  feed_redit(d, "4");
+  feed_redit(d, "");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_MENU, OLC_MODE(d));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  feed_redit(d, "4");
+  feed_redit(d, "   ");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_MENU, OLC_MODE(d));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  /* Non-numeric, trailing-garbage, and out-of-range inputs are rejected without clobbering. */
+  feed_redit(d, "4");
+  clear_output();
+  feed_redit(d, "abc");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_KEY, OLC_MODE(d));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Invalid key number"));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  clear_output();
+  feed_redit(d, "3010abc");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_KEY, OLC_MODE(d));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Invalid key number"));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  clear_output();
+  feed_redit(d, "65535");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_KEY, OLC_MODE(d));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Invalid key number"));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  clear_output();
+  feed_redit(d, "65536");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_KEY, OLC_MODE(d));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Invalid key number"));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  /* Negative underflow below LONG_MIN must hit ERANGE rather than clearing to NOTHING. */
+  clear_output();
+  feed_redit(d, "-99999999999999999999999");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_KEY, OLC_MODE(d));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Invalid key number"));
+  TEST_ASSERT_EQUAL_UINT16(3010, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  /* Explicit -1 clears to NOTHING; explicit 0 sets 0; valid retry succeeds. */
+  feed_redit(d, "-1");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_MENU, OLC_MODE(d));
+  TEST_ASSERT_EQUAL_UINT16(NOTHING, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  /* Blank input while key is NOTHING keeps NOTHING. */
+  feed_redit(d, "4");
+  feed_redit(d, "");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_MENU, OLC_MODE(d));
+  TEST_ASSERT_EQUAL_UINT16(NOTHING, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  /* Explicit 0 sets key 0 (pickable keyless door) and persists through save. */
+  feed_redit(d, "4");
+  feed_redit(d, "0");
+  TEST_ASSERT_EQUAL_INT(REDIT_EXIT_MENU, OLC_MODE(d));
+  TEST_ASSERT_EQUAL_UINT16(0, OLC_ROOM(d)->dir_option[NORTH]->key);
+
+  feed_redit(d, "1");
+  feed_redit(d, "3001");
+  feed_redit(d, "0");
+  feed_redit(d, "q");
+  feed_redit(d, "y");
+  TEST_ASSERT_NULL(d->olc);
+  TEST_ASSERT_NOT_NULL(world[r3000].dir_option[NORTH]);
+  TEST_ASSERT_EQUAL_UINT16(0, world[r3000].dir_option[NORTH]->key);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2172,5 +2262,6 @@ int main(void)
   RUN_TEST(test_oedit_delete_outer_container_removes_nested_conditional_p);
   RUN_TEST(test_zedit_save_preserves_unconditional_tv_after_boot_disabled_star);
   RUN_TEST(test_delete_zero_cap_load_removes_conditional_dependents);
+  RUN_TEST(test_redit_exit_key_validates_input_and_preserves_on_blank);
   return UNITY_END();
 }
