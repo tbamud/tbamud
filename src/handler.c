@@ -1187,6 +1187,8 @@ void extract_char_final(struct char_data *ch)
     save_char(ch);
     if (GET_PFILEPOS(ch) >= 0)
       Crash_delete_crashfile(ch);
+    if (ch->desc && SCRIPT(ch))
+      clear_script_waits(SCRIPT(ch));
   }
 
   /* If there's a descriptor, they're in the menu now. */

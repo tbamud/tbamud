@@ -966,7 +966,7 @@ void redit_parse(struct descriptor_data *d, char *arg)
       return;
     case '4':
       OLC_MODE(d) = REDIT_EXIT_KEY;
-      write_to_output(d, "Enter key number : ");
+      write_to_output(d, "Enter key vnum (-1 for none, return to keep) : ");
       return;
     case '5':
       OLC_MODE(d) = REDIT_EXIT_DOORFLAGS;
@@ -1013,14 +1013,33 @@ void redit_parse(struct descriptor_data *d, char *arg)
     redit_disp_exit_menu(d);
     return;
 
-  case REDIT_EXIT_KEY:
-    number = atoi(arg);
-    if (number < 0)
-      OLC_EXIT(d)->key = NOTHING;
-    else
-      OLC_EXIT(d)->key = number;
+  case REDIT_EXIT_KEY: {
+    const char *p = arg;
+    char *endptr;
+    long val;
+
+    while (*p && isspace((unsigned char)*p))
+      p++;
+    if (!*p) {
+      /* Pressing return leaves the existing key untouched. */
+      redit_disp_exit_menu(d);
+      return;
+    }
+
+    errno = 0;
+    val = strtol(p, &endptr, 10);
+    while (*endptr && isspace((unsigned char)*endptr))
+      endptr++;
+    if (endptr == p || *endptr != '\0' || errno == ERANGE ||
+        val > (long)IDXTYPE_MAX || (val >= 0 && (obj_vnum)val == NOTHING)) {
+      write_to_output(d, "Invalid key number, try again : ");
+      return;
+    }
+
+    OLC_EXIT(d)->key = (val < 0) ? NOTHING : (obj_vnum)val;
     redit_disp_exit_menu(d);
     return;
+  }
 
   case REDIT_EXIT_DOORFLAGS:
     number = atoi(arg);

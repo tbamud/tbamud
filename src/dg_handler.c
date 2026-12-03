@@ -188,6 +188,28 @@ void extract_trigger(struct trig_data *trig)
   free_trigger(trig);
 }
 
+/* Cancel queued wait events on a retained script (such as a connected player
+ * moving to the menu during extract_char_final()) and clear each waiting
+ * trigger's locals and depth so stale waits cannot expire at the menu or
+ * resume after re-entry. */
+void clear_script_waits(struct script_data *sc)
+{
+  struct trig_data *trig;
+
+  if (!sc)
+    return;
+
+  for (trig = TRIGGERS(sc); trig; trig = trig->next) {
+    if (GET_TRIG_WAIT(trig)) {
+      event_cancel(GET_TRIG_WAIT(trig));
+      GET_TRIG_WAIT(trig) = NULL;
+      free_varlist(GET_TRIG_VARS(trig));
+      GET_TRIG_VARS(trig) = NULL;
+      GET_TRIG_DEPTH(trig) = 0;
+    }
+  }
+}
+
 /* Take a script's triggers off it and leave the rest of it standing. Saving a
  * room in redit is not the same as taking the room out of the world: the
  * trigger list is the part the builder has been editing, while the variables a
