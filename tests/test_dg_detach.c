@@ -65,6 +65,7 @@ static int lookup_inited = 0;
 static char recorded_cmds[16][MAX_INPUT_LENGTH];
 static int recorded_cmd_count = 0;
 static int wait_events_created = 0;
+static int wait_events_cancelled = 0;
 static int mag_alter_objs_calls = 0;
 
 /* Nested detach, child-load, and leave_otrigger callback hooks */
@@ -405,6 +406,7 @@ void event_cancel(struct event *event)
 {
   if (!event)
     return;
+  wait_events_cancelled++;
   if (event->event_obj)
     free(event->event_obj);
   free(event);
@@ -715,6 +717,7 @@ void setUp(void)
 
   recorded_cmd_count = 0;
   wait_events_created = 0;
+  wait_events_cancelled = 0;
   mag_alter_objs_calls = 0;
   dg_owner_purged = 0;
   nested_target = NULL;
@@ -2088,7 +2091,11 @@ static void test_wait_event_skips_dead_npc_and_resets_dead_player(void)
   /* Case 3: Wait outlives the extraction pulse; extract_char_final() cancels it
    * via clear_script_waits() so it neither leaks/sticks at the menu nor resumes
    * stale state if the player re-enters before expiry. */
-  clear_script_waits(SCRIPT(&test_actor));
+  {
+    int cancels_before = wait_events_cancelled;
+    clear_script_waits(SCRIPT(&test_actor));
+    TEST_ASSERT_EQUAL_INT(cancels_before + 1, wait_events_cancelled);
+  }
   TEST_ASSERT_NULL(GET_TRIG_WAIT(t));
   TEST_ASSERT_NULL(GET_TRIG_VARS(t));
   TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t));
