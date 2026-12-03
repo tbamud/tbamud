@@ -2422,6 +2422,111 @@ static void test_zedit_save_drops_p_for_removed_target_even_after_unrelated_o(vo
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
 }
 
+/* 40. R removes the oldest floor copy (FIFO) while P targets the newest copy (LIFO) */
+static void test_zedit_save_r_removes_oldest_floor_container_while_p_targets_newest(void)
+{
+  struct descriptor_data *dz1 = make_builder("OldestKilledZedit");
+  struct descriptor_data *dz2 = make_builder("NewestSurvivesZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds1[5];
+  struct reset_com cmds2[5];
+
+  /* Bag is inside the oldest chest; R removes the oldest chest and its bag -> drop P. */
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'O'; cmds1[0].arg1 = oChest; cmds1[0].arg2 = 2; cmds1[0].arg3 = r3000;
+  cmds1[1].command = 'P'; cmds1[1].if_flag = 1;   cmds1[1].arg1 = oBag;   cmds1[1].arg2 = 1; cmds1[1].arg3 = oChest;
+  cmds1[2].command = 'O'; cmds1[2].arg1 = oChest; cmds1[2].arg2 = 2; cmds1[2].arg3 = r3000;
+  cmds1[3].command = 'R'; cmds1[3].arg1 = r3000;  cmds1[3].arg2 = oChest;
+  cmds1[4].command = 'P'; cmds1[4].if_flag = 0;   cmds1[4].arg1 = oKey;   cmds1[4].arg2 = 1; cmds1[4].arg3 = oBag;
+
+  open_zedit(dz1, 3000, cmds1, 5);
+  OLC_ZONE(dz1)->age = 1;
+  feed_zedit(dz1, "q");
+  feed_zedit(dz1, "y");
+  TEST_ASSERT_NULL(dz1->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+
+  /* Bag is inside the newest chest; R removes the oldest chest, leaving bag alive -> keep P. */
+  memset(cmds2, 0, sizeof(cmds2));
+  cmds2[0].command = 'O'; cmds2[0].arg1 = oChest; cmds2[0].arg2 = 2; cmds2[0].arg3 = r3000;
+  cmds2[1].command = 'O'; cmds2[1].arg1 = oChest; cmds2[1].arg2 = 2; cmds2[1].arg3 = r3000;
+  cmds2[2].command = 'P'; cmds2[2].if_flag = 1;   cmds2[2].arg1 = oBag;   cmds2[2].arg2 = 1; cmds2[2].arg3 = oChest;
+  cmds2[3].command = 'R'; cmds2[3].arg1 = r3000;  cmds2[3].arg2 = oChest;
+  cmds2[4].command = 'P'; cmds2[4].if_flag = 0;   cmds2[4].arg1 = oKey;   cmds2[4].arg2 = 1; cmds2[4].arg3 = oBag;
+
+  open_zedit(dz2, 3000, cmds2, 5);
+  OLC_ZONE(dz2)->age = 1;
+  feed_zedit(dz2, "q");
+  feed_zedit(dz2, "y");
+  TEST_ASSERT_NULL(dz2->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[4].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+}
+
+/* 41. Duplicate loads that hit a positive cap do not add copies and set last_cmd = 0 */
+static void test_zedit_save_respects_positive_load_cap_for_r_and_conditional_dependents(void)
+{
+  struct descriptor_data *dz1 = make_builder("CapDropZedit");
+  struct descriptor_data *dz2 = make_builder("CapSkipRZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds1[4];
+  struct reset_com cmds2[4];
+
+  /* Second O(chest, max 1) fails cap; unconditional R removes the sole chest -> drop P. */
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'O'; cmds1[0].arg1 = oChest; cmds1[0].arg2 = 1; cmds1[0].arg3 = r3000;
+  cmds1[1].command = 'O'; cmds1[1].arg1 = oChest; cmds1[1].arg2 = 1; cmds1[1].arg3 = r3000;
+  cmds1[2].command = 'R'; cmds1[2].if_flag = 0;   cmds1[2].arg1 = r3000; cmds1[2].arg2 = oChest;
+  cmds1[3].command = 'P'; cmds1[3].if_flag = 0;   cmds1[3].arg1 = oKey;  cmds1[3].arg2 = 1; cmds1[3].arg3 = oChest;
+
+  open_zedit(dz1, 3000, cmds1, 4);
+  OLC_ZONE(dz1)->age = 1;
+  feed_zedit(dz1, "q");
+  feed_zedit(dz1, "y");
+  TEST_ASSERT_NULL(dz1->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+
+  /* Second O(chest, max 1) sets last_cmd = 0, skipping conditional R -> keep P. */
+  memset(cmds2, 0, sizeof(cmds2));
+  cmds2[0].command = 'O'; cmds2[0].arg1 = oChest; cmds2[0].arg2 = 1; cmds2[0].arg3 = r3000;
+  cmds2[1].command = 'O'; cmds2[1].arg1 = oChest; cmds2[1].arg2 = 1; cmds2[1].arg3 = r3000;
+  cmds2[2].command = 'R'; cmds2[2].if_flag = 1;   cmds2[2].arg1 = r3000; cmds2[2].arg2 = oChest;
+  cmds2[3].command = 'P'; cmds2[3].if_flag = 0;   cmds2[3].arg1 = oKey;  cmds2[3].arg2 = 1; cmds2[3].arg3 = oChest;
+
+  open_zedit(dz2, 3000, cmds2, 4);
+  OLC_ZONE(dz2)->age = 1;
+  feed_zedit(dz2, "q");
+  feed_zedit(dz2, "y");
+  TEST_ASSERT_NULL(dz2->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[3].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2464,5 +2569,7 @@ int main(void)
   RUN_TEST(test_zedit_save_drops_p_after_zero_cap_container_load);
   RUN_TEST(test_zedit_save_keeps_p_when_r_cannot_remove_carried_or_skipped_container);
   RUN_TEST(test_zedit_save_drops_p_for_removed_target_even_after_unrelated_o);
+  RUN_TEST(test_zedit_save_r_removes_oldest_floor_container_while_p_targets_newest);
+  RUN_TEST(test_zedit_save_respects_positive_load_cap_for_r_and_conditional_dependents);
   return UNITY_END();
 }

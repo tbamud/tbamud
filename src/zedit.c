@@ -317,6 +317,18 @@ struct zedit_loaded_obj {
   bool alive;
 };
 
+static int zedit_count_live_objs(const struct zedit_loaded_obj *objs,
+                                 int num_objs, int rnum)
+{
+  int i, live = 0;
+
+  for (i = 0; i < num_objs; i++) {
+    if (objs[i].alive && objs[i].rnum == rnum)
+      live++;
+  }
+  return live;
+}
+
 /* Inspect the first count saved commands in cmds (which hold exactly this
  * room's already-saved commands, because remove_room_zone_commands() strips
  * the room first and zedit_save_internally() re-inserts at pos++ from 0)
@@ -326,7 +338,8 @@ static enum zedit_room_obj_state
 zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
 {
   struct zedit_loaded_obj *objs;
-  int i, j, k, num_objs = 0;
+  int *mobs;
+  int i, j, k, num_objs = 0, num_mobs = 0;
   int last_cmd = 0;
   bool has_mob = FALSE, removed = FALSE;
 
@@ -334,6 +347,7 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
     return ZEDIT_OBJ_NONE;
 
   CREATE(objs, struct zedit_loaded_obj, count);
+  CREATE(mobs, int, count);
 
   for (i = 0; i < count; i++) {
     if (cmds[i].if_flag && !last_cmd)
@@ -344,15 +358,23 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
       last_cmd = 0;
       break;
     case 'M':
-      if (cmds[i].arg2 > 0) {
-        has_mob = TRUE;
-        last_cmd = 1;
-      } else {
-        last_cmd = 0;
+      {
+        int live_mobs = 0;
+        for (j = 0; j < num_mobs; j++) {
+          if (mobs[j] == cmds[i].arg1)
+            live_mobs++;
+        }
+        if (live_mobs < cmds[i].arg2) {
+          mobs[num_mobs++] = cmds[i].arg1;
+          has_mob = TRUE;
+          last_cmd = 1;
+        } else {
+          last_cmd = 0;
+        }
       }
       break;
     case 'O':
-      if (cmds[i].arg2 > 0) {
+      if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
         objs[num_objs].rnum = cmds[i].arg1;
         objs[num_objs].parent = -1;
         objs[num_objs].on_floor = TRUE;
@@ -369,7 +391,7 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
         last_cmd = 0;
         break;
       }
-      if (cmds[i].arg2 > 0) {
+      if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
         objs[num_objs].rnum = cmds[i].arg1;
         objs[num_objs].parent = -1;
         objs[num_objs].on_floor = FALSE;
@@ -381,8 +403,10 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
       }
       break;
     case 'P':
-      if (cmds[i].arg2 > 0) {
+      if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
         int parent = -1;
+        /* read_object() prepends to object_list, so get_obj_num() finds the
+         * newest matching container. */
         for (j = num_objs - 1; j >= 0; j--) {
           if (objs[j].alive && objs[j].rnum == cmds[i].arg3) {
             parent = j;
@@ -400,9 +424,10 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
       }
       break;
     case 'R':
-      /* R only removes from world[room].contents (floor loads) and
-       * extract_obj() recursively extracts any objects nested inside it. */
-      for (j = num_objs - 1; j >= 0; j--) {
+      /* obj_to_room() appends to world[room].contents, so R removes the
+       * oldest matching floor load in this room, and extract_obj()
+       * recursively extracts any objects nested inside it. */
+      for (j = 0; j < num_objs; j++) {
         if (objs[j].alive && objs[j].on_floor && objs[j].rnum == cmds[i].arg2) {
           objs[j].alive = FALSE;
           for (k = j + 1; k < num_objs; k++) {
@@ -427,6 +452,7 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
   for (i = 0; i < num_objs; i++) {
     if (objs[i].rnum == obj_rnum) {
       if (objs[i].alive) {
+        free(mobs);
         free(objs);
         return ZEDIT_OBJ_PRESENT;
       }
@@ -434,6 +460,7 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
     }
   }
 
+  free(mobs);
   free(objs);
   return removed ? ZEDIT_OBJ_REMOVED : ZEDIT_OBJ_NONE;
 }
