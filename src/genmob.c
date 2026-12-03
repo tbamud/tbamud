@@ -203,18 +203,63 @@ int delete_mobile(mob_rnum refpt)
     int zone_touched = FALSE;
 
     for (cmd_no = 0; ZCMD(zone, cmd_no).command != 'S'; cmd_no++)
-      if (ZCMD(zone, cmd_no).command == 'M'){
-       if (ZCMD(zone, cmd_no).arg1 == refpt) {
-        delete_zone_command(&zone_table[zone], cmd_no);
-        zone_touched = TRUE;
-        /* The next command has slid into this slot, so do not advance
-         * past it. */
-        cmd_no--;
+      if (ZCMD(zone, cmd_no).command == 'M') {
+        if (ZCMD(zone, cmd_no).arg1 == refpt) {
+          int scan = cmd_no;
+          int tmob_owner = TRUE;
+          int tobj_owner = FALSE;
+          int *del_containers = NULL, num_del = 0, cap_del = 0;
+
+          delete_zone_command(&zone_table[zone], cmd_no);
+          zone_touched = TRUE;
+
+          /* Remove dependent G/E, conditional P targeting containers supplied
+           * by those removed G/E loads, and mobile/item T/V commands while
+           * their owner is still known, mirroring reset_zone()'s mob/tmob/tobj
+           * registers across intervening O/P/D/R/T/V/'*' until the next M. */
+          while (ZCMD(zone, scan).command != 'S') {
+            char next_cmd = ZCMD(zone, scan).command;
+
+            if (next_cmd == 'M') {
+              break;
+            } else if (next_cmd == 'G' || next_cmd == 'E') {
+              zone_rnum_list_add(&del_containers, &num_del, &cap_del,
+                                 ZCMD(zone, scan).arg1);
+              delete_zone_command(&zone_table[zone], scan);
+              tmob_owner = FALSE;
+              tobj_owner = TRUE;
+            } else if (next_cmd == 'P' && ZCMD(zone, scan).if_flag &&
+                       zone_rnum_list_contains(del_containers, num_del,
+                                               ZCMD(zone, scan).arg3)) {
+              zone_rnum_list_add(&del_containers, &num_del, &cap_del,
+                                 ZCMD(zone, scan).arg1);
+              delete_zone_command(&zone_table[zone], scan);
+              tmob_owner = FALSE;
+              tobj_owner = TRUE;
+            } else if ((next_cmd == 'T' || next_cmd == 'V') &&
+                       ((ZCMD(zone, scan).arg1 == MOB_TRIGGER && tmob_owner) ||
+                        (ZCMD(zone, scan).arg1 == OBJ_TRIGGER && tobj_owner))) {
+              delete_zone_command(&zone_table[zone], scan);
+            } else if (next_cmd == 'O' || next_cmd == 'P' ||
+                       next_cmd == 'D' || next_cmd == 'R') {
+              tmob_owner = FALSE;
+              tobj_owner = FALSE;
+              num_del = 0;
+              scan++;
+            } else {
+              scan++;
+            }
+          }
+          free(del_containers);
+
+          /* Nothing between cmd_no and scan is an 'M', so resume at scan on
+           * the next iteration of the outer loop. */
+          cmd_no = scan - 1;
         } else if (ZCMD(zone, cmd_no).arg1 > refpt) {
           ZCMD(zone, cmd_no).arg1--;
           zone_touched = TRUE;
         }
-        }
+      }
 
     if (zone_touched)
       add_to_save_list(zone_table[zone].number, SL_ZON);

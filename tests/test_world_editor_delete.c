@@ -524,7 +524,15 @@ void tearDown(void)
     for (i = 0; i <= (int)top_of_zone_table; i++) {
       free(zone_table[i].name);
       free(zone_table[i].builders);
-      free(zone_table[i].cmd);
+      if (zone_table[i].cmd) {
+        int j;
+
+        for (j = 0; zone_table[i].cmd[j].command != 'S'; j++) {
+          free(zone_table[i].cmd[j].sarg1);
+          free(zone_table[i].cmd[j].sarg2);
+        }
+        free(zone_table[i].cmd);
+      }
     }
     free(zone_table);
     zone_table = NULL;
@@ -1576,6 +1584,559 @@ static void test_zedit_header_only_save_preserves_untagged_disabled_star(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
 }
 
+/* 22. delete_room: diagonal exits are updated and cleared when diagonals are disabled */
+static void test_delete_room_updates_diagonal_exits_when_diagonals_disabled(void)
+{
+  struct room_direction_data *ne_exit, *nw_exit, *se_exit, *sw_exit;
+
+  /* Room 3000 (rnum 1) has diagonal exits targeting room 3002 (rnum 3),
+   * room 3001 (rnum 2, bare and described), and NOWHERE. */
+  CREATE(ne_exit, struct room_direction_data, 1);
+  ne_exit->to_room = real_room(3002);
+  ne_exit->key = NOTHING;
+  world[1].dir_option[NORTHEAST] = ne_exit;
+
+  CREATE(nw_exit, struct room_direction_data, 1);
+  nw_exit->to_room = real_room(3001);
+  nw_exit->key = NOTHING;
+  world[1].dir_option[NORTHWEST] = nw_exit;
+
+  CREATE(se_exit, struct room_direction_data, 1);
+  se_exit->to_room = real_room(3001);
+  se_exit->key = NOTHING;
+  se_exit->general_description = strdup("A rocky ledge.\r\n");
+  world[1].dir_option[SOUTHEAST] = se_exit;
+
+  CREATE(sw_exit, struct room_direction_data, 1);
+  sw_exit->to_room = NOWHERE;
+  sw_exit->key = NOTHING;
+  sw_exit->general_description = strdup("An unfinished tunnel.\r\n");
+  world[1].dir_option[SOUTHWEST] = sw_exit;
+
+  CONFIG_DIAGONAL_DIRS = FALSE;
+  TEST_ASSERT_TRUE(delete_room(real_room(3001)));
+
+  TEST_ASSERT_EQUAL_UINT16(2, real_room(3002));
+  TEST_ASSERT_NOT_NULL(world[1].dir_option[NORTHEAST]);
+  TEST_ASSERT_EQUAL_UINT16(2, world[1].dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_NULL(world[1].dir_option[NORTHWEST]);
+  TEST_ASSERT_NOT_NULL(world[1].dir_option[SOUTHEAST]);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[1].dir_option[SOUTHEAST]->to_room);
+  TEST_ASSERT_NOT_NULL(world[1].dir_option[SOUTHWEST]);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[1].dir_option[SOUTHWEST]->to_room);
+}
+
+static void open_zedit_from_live(struct descriptor_data *d, room_vnum vnum)
+{
+  room_rnum rnum = real_room(vnum);
+  CREATE(d->olc, struct oasis_olc_data, 1);
+  OLC_ZNUM(d) = real_zone_by_thing(vnum);
+  OLC_NUM(d) = vnum;
+  zedit_setup(d, rnum);
+  STATE(d) = CON_ZEDIT;
+}
+
+/* 23. Saving zedit drops orphaned MOB/OBJ T/V after their target load is deleted */
+static void test_zedit_save_drops_orphaned_tv_for_deleted_mob_and_obj(void)
+{
+  struct descriptor_data *del_mob = make_builder("MobDeleter");
+  struct descriptor_data *del_obj = make_builder("ObjDeleter");
+  struct descriptor_data *dz_mob = make_builder("MobTvZedit");
+  struct descriptor_data *dz_obj = make_builder("ObjTvZedit");
+  room_rnum r3000 = real_room(3000);
+  room_rnum r3001 = real_room(3001);
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+  struct reset_com mcmds[4];
+  struct reset_com ocmds[4];
+
+  /* Room 3000: M(A), M(B), T(MOB_TRIGGER), V(MOB_TRIGGER). */
+  memset(mcmds, 0, sizeof(mcmds));
+  mcmds[0].command = 'M'; mcmds[0].arg1 = m0; mcmds[0].arg2 = 1; mcmds[0].arg3 = r3000;
+  mcmds[1].command = 'M'; mcmds[1].arg1 = m1; mcmds[1].arg2 = 1; mcmds[1].arg3 = r3000;
+  mcmds[2].command = 'T'; mcmds[2].if_flag = 1; mcmds[2].arg1 = MOB_TRIGGER; mcmds[2].arg2 = 0; mcmds[2].arg3 = r3000;
+  mcmds[3].command = 'V'; mcmds[3].if_flag = 1; mcmds[3].arg1 = MOB_TRIGGER; mcmds[3].arg2 = 0; mcmds[3].arg3 = r3000;
+  open_zedit(dz_mob, 3000, mcmds, 4);
+  OLC_ZONE(dz_mob)->age = 1;
+
+  /* Room 3001: O(A), O(B), T(OBJ_TRIGGER), V(OBJ_TRIGGER). */
+  memset(ocmds, 0, sizeof(ocmds));
+  ocmds[0].command = 'O'; ocmds[0].arg1 = o0; ocmds[0].arg2 = 1; ocmds[0].arg3 = r3001;
+  ocmds[1].command = 'O'; ocmds[1].arg1 = o1; ocmds[1].arg2 = 1; ocmds[1].arg3 = r3001;
+  ocmds[2].command = 'T'; ocmds[2].if_flag = 1; ocmds[2].arg1 = OBJ_TRIGGER; ocmds[2].arg2 = 0; ocmds[2].arg3 = r3001;
+  ocmds[3].command = 'V'; ocmds[3].if_flag = 1; ocmds[3].arg1 = OBJ_TRIGGER; ocmds[3].arg2 = 0; ocmds[3].arg3 = r3001;
+  open_zedit(dz_obj, 3001, ocmds, 4);
+  OLC_ZONE(dz_obj)->age = 1;
+
+  open_medit(del_mob, 3001);
+  feed_medit(del_mob, "x");
+  feed_medit(del_mob, "y");
+
+  feed_zedit(dz_mob, "q");
+  feed_zedit(dz_mob, "y");
+  TEST_ASSERT_NULL(dz_mob->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+
+  open_oedit(del_obj, 3001);
+  feed_oedit(del_obj, "x");
+  feed_oedit(del_obj, "y");
+
+  feed_zedit(dz_obj, "q");
+  feed_zedit(dz_obj, "y");
+  TEST_ASSERT_NULL(dz_obj->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
+/* 24. Live mobile/object delete cleans up dependent G/E/T/V in zone_table */
+static void test_live_zone_table_cleans_dependent_cmds_on_mob_and_obj_delete(void)
+{
+  struct descriptor_data *del_mob = make_builder("MobDeleter");
+  struct descriptor_data *del_obj = make_builder("ObjDeleter");
+  struct descriptor_data *dz = make_builder("RoomYZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+  mob_rnum m2 = real_mobile(3002);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = m1; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o0; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'T'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = OBJ_TRIGGER; zone_table[1].cmd[3].arg2 = 0; zone_table[1].cmd[3].arg3 = rY;
+  zone_table[1].cmd[4].command = 'M'; zone_table[1].cmd[4].arg1 = m2; zone_table[1].cmd[4].arg2 = 1; zone_table[1].cmd[4].arg3 = rY;
+  zone_table[1].cmd[5].command = 'S';
+
+  open_zedit_from_live(dz, 3001);
+  OLC_ZONE(dz)->age = 1;
+
+  open_medit(del_mob, 3001);
+  feed_medit(del_mob, "x");
+  feed_medit(del_mob, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3002), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3002), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = o0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = o1; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = OBJ_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = rY;
+  zone_table[1].cmd[3].command = 'V'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = OBJ_TRIGGER; zone_table[1].cmd[3].arg2 = 0; zone_table[1].cmd[3].arg3 = rY;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_oedit(del_obj, 3001);
+  feed_oedit(del_obj, "x");
+  feed_oedit(del_obj, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+}
+
+/* 25. Deleting a mobile cleans G/E across intervening ground O loads (zone 292 pattern) */
+static void test_medit_delete_cleans_ge_across_intervening_ground_objects(void)
+{
+  struct descriptor_data *del = make_builder("MobDeleter");
+  struct descriptor_data *dz = make_builder("RoomYZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  mob_rnum mSentinel = real_mobile(3000);
+  mob_rnum mLeonna = real_mobile(3001);
+  mob_rnum mNext = real_mobile(3002);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+  obj_rnum o2 = real_object(3002);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 12);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mSentinel; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mLeonna;   zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = o0;        zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rY;
+  zone_table[1].cmd[3].command = 'O'; zone_table[1].cmd[3].arg1 = o1;        zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = rY;
+  zone_table[1].cmd[4].command = 'T'; zone_table[1].cmd[4].if_flag = 1; zone_table[1].cmd[4].arg1 = OBJ_TRIGGER; zone_table[1].cmd[4].arg2 = 0; zone_table[1].cmd[4].arg3 = rY;
+  zone_table[1].cmd[5].command = 'E'; zone_table[1].cmd[5].if_flag = 1; zone_table[1].cmd[5].arg1 = o2; zone_table[1].cmd[5].arg2 = 1; zone_table[1].cmd[5].arg3 = WEAR_BODY;
+  zone_table[1].cmd[6].command = 'T'; zone_table[1].cmd[6].if_flag = 1; zone_table[1].cmd[6].arg1 = WLD_TRIGGER; zone_table[1].cmd[6].arg2 = 0; zone_table[1].cmd[6].arg3 = rY;
+  zone_table[1].cmd[7].command = 'T'; zone_table[1].cmd[7].if_flag = 1; zone_table[1].cmd[7].arg1 = OBJ_TRIGGER; zone_table[1].cmd[7].arg2 = 0; zone_table[1].cmd[7].arg3 = rY;
+  zone_table[1].cmd[8].command = 'E'; zone_table[1].cmd[8].if_flag = 1; zone_table[1].cmd[8].arg1 = o0; zone_table[1].cmd[8].arg2 = 1; zone_table[1].cmd[8].arg3 = WEAR_WIELD;
+  zone_table[1].cmd[9].command = 'G'; zone_table[1].cmd[9].if_flag = 1; zone_table[1].cmd[9].arg1 = o1; zone_table[1].cmd[9].arg2 = 1;
+  zone_table[1].cmd[10].command = 'M'; zone_table[1].cmd[10].arg1 = mNext; zone_table[1].cmd[10].arg2 = 1; zone_table[1].cmd[10].arg3 = rY;
+  zone_table[1].cmd[11].command = 'S';
+
+  open_zedit_from_live(dz, 3001);
+  OLC_ZONE(dz)->age = 1;
+
+  open_medit(del, 3001);
+  feed_medit(del, "x");
+  feed_medit(del, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_INT(OBJ_TRIGGER, zone_table[1].cmd[3].arg1);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT(WLD_TRIGGER, zone_table[1].cmd[4].arg1);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[5].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3002), zone_table[1].cmd[5].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[6].command);
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT(OBJ_TRIGGER, zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_INT(WLD_TRIGGER, zone_table[1].cmd[3].arg1);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3002), zone_table[1].cmd[4].arg1);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[5].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), zone_table[1].cmd[5].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[6].command);
+}
+
+/* 26. Deleting an object cleans dependent OBJ_TRIGGER T/V across a WLD_TRIGGER */
+static void test_oedit_delete_cleans_obj_tv_across_room_trigger(void)
+{
+  struct descriptor_data *del = make_builder("ObjDeleter");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oA = real_object(3000);
+  obj_rnum oB = real_object(3001);
+  obj_rnum oC = real_object(3002);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 8);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oA; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oB; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = WLD_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = r3000;
+  zone_table[1].cmd[3].command = 'T'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = OBJ_TRIGGER; zone_table[1].cmd[3].arg2 = 0; zone_table[1].cmd[3].arg3 = r3000;
+  zone_table[1].cmd[4].command = 'V'; zone_table[1].cmd[4].if_flag = 1; zone_table[1].cmd[4].arg1 = OBJ_TRIGGER; zone_table[1].cmd[4].arg2 = 0; zone_table[1].cmd[4].arg3 = r3000;
+  zone_table[1].cmd[4].sarg1 = strdup("b_var");
+  zone_table[1].cmd[4].sarg2 = strdup("b_val");
+  zone_table[1].cmd[5].command = 'O'; zone_table[1].cmd[5].arg1 = oC; zone_table[1].cmd[5].arg2 = 1; zone_table[1].cmd[5].arg3 = r3000;
+  zone_table[1].cmd[6].command = 'T'; zone_table[1].cmd[6].if_flag = 1; zone_table[1].cmd[6].arg1 = OBJ_TRIGGER; zone_table[1].cmd[6].arg2 = 0; zone_table[1].cmd[6].arg3 = r3000;
+  zone_table[1].cmd[7].command = 'S';
+
+  open_oedit(del, 3001);
+  feed_oedit(del, "x");
+  feed_oedit(del, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT(WLD_TRIGGER, zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_INT(OBJ_TRIGGER, zone_table[1].cmd[3].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+}
+
+/* 27. Removing live/draft V commands frees sarg1/sarg2 once with no leak or UAF */
+static void test_zone_v_cmd_sarg_ownership_no_leak_or_uaf(void)
+{
+  struct descriptor_data *del1 = make_builder("MobDeleter1");
+  struct descriptor_data *del2 = make_builder("MobDeleter2");
+  struct descriptor_data *dz = make_builder("VarZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+  mob_rnum m2 = real_mobile(3002);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 3);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m1; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'V'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = MOB_TRIGGER; zone_table[1].cmd[1].arg2 = 0; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[1].sarg1 = strdup("orphan_name");
+  zone_table[1].cmd[1].sarg2 = strdup("orphan_val");
+  zone_table[1].cmd[2].command = 'S';
+
+  open_medit(del1, 3001);
+  feed_medit(del1, "x");
+  feed_medit(del1, "y");
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[0].command);
+
+  m0 = real_mobile(3000);
+  m2 = real_mobile(3002);
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'V'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = MOB_TRIGGER; zone_table[1].cmd[1].arg2 = 0; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[1].sarg1 = strdup("alive_name");
+  zone_table[1].cmd[1].sarg2 = strdup("alive_val");
+  zone_table[1].cmd[2].command = 'M'; zone_table[1].cmd[2].arg1 = m2; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = r3000;
+  zone_table[1].cmd[3].command = 'V'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = MOB_TRIGGER; zone_table[1].cmd[3].arg2 = 0; zone_table[1].cmd[3].arg3 = r3000;
+  zone_table[1].cmd[3].sarg1 = strdup("dead_name");
+  zone_table[1].cmd[3].sarg2 = strdup("dead_val");
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  OLC_ZONE(dz)->age = 1;
+
+  open_medit(del2, 3002);
+  feed_medit(del2, "x");
+  feed_medit(del2, "y");
+
+  TEST_ASSERT_EQUAL_STRING("alive_name", OLC_ZONE(dz)->cmd[1].sarg1);
+  TEST_ASSERT_EQUAL_STRING("dead_name", OLC_ZONE(dz)->cmd[3].sarg1);
+  TEST_ASSERT_EQUAL_STRING("dead_val", OLC_ZONE(dz)->cmd[3].sarg2);
+
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "v");
+  feed_zedit(dz, "0");
+  feed_zedit(dz, "0");
+  feed_zedit(dz, "updated_name");
+  feed_zedit(dz, "updated_val");
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('V', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_STRING("updated_name", zone_table[1].cmd[1].sarg1);
+  TEST_ASSERT_EQUAL_STRING("updated_val", zone_table[1].cmd[1].sarg2);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
+/* 28. Deleting a mobile removes conditional P targeting a removed G/E container */
+static void test_medit_delete_removes_conditional_p_for_removed_mob_bag(void)
+{
+  struct descriptor_data *del1 = make_builder("MobDeleter1");
+  struct descriptor_data *del2 = make_builder("MobDeleter2");
+  struct descriptor_data *dz = make_builder("BagZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mB = real_mobile(3001);
+  mob_rnum mC;
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oKey = real_object(3002);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oBag; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mB;   zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oBag; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oKey; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'T'; zone_table[1].cmd[4].if_flag = 1; zone_table[1].cmd[4].arg1 = OBJ_TRIGGER; zone_table[1].cmd[4].arg2 = 0; zone_table[1].cmd[4].arg3 = r3000;
+  zone_table[1].cmd[5].command = 'S';
+
+  open_medit(del1, 3001);
+  feed_medit(del1, "x");
+  feed_medit(del1, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+
+  mC = real_mobile(3002);
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oBag; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mC;   zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oBag; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oKey; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'T'; zone_table[1].cmd[4].if_flag = 1; zone_table[1].cmd[4].arg1 = OBJ_TRIGGER; zone_table[1].cmd[4].arg2 = 0; zone_table[1].cmd[4].arg3 = r3000;
+  zone_table[1].cmd[5].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  OLC_ZONE(dz)->age = 1;
+
+  open_medit(del2, 3002);
+  feed_medit(del2, "x");
+  feed_medit(del2, "y");
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+}
+
+/* 29. Disabled G's stale pre-shift index does not drop valid conditional P into shifted chest */
+static void test_zedit_disabled_g_stale_index_does_not_drop_shifted_container_p(void)
+{
+  struct descriptor_data *del = make_builder("ObjDeleter");
+  struct descriptor_data *dz = make_builder("ShiftedChestZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum oJunk = real_object(3000);  /* rnum 0 */
+  obj_rnum oChest = real_object(3001); /* rnum 1 -> shifts to 0 after 3000 deleted */
+  obj_rnum oKey = real_object(3002);   /* rnum 2 -> shifts to 1 after 3000 deleted */
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0;     zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oJunk; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oKey; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oChest;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+
+  /* Delete object 3000 (rnum 0); chest 3001 shifts into index 0. */
+  open_oedit(del, 3000);
+  feed_oedit(del, "x");
+  feed_oedit(del, "y");
+
+  /* Live table keeps M, O(chest=0), P(key=1 -> chest=0). */
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+
+  /* Saving zedit must ALSO keep P(key -> chest). */
+  feed_zedit(dz, "z");
+  feed_zedit(dz, "Renamed Zone");
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3002), zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
+/* 30. Deleting outer container removes nested conditional P in live zone_table */
+static void test_oedit_delete_outer_container_removes_nested_conditional_p(void)
+{
+  struct descriptor_data *del = make_builder("ObjDeleter");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oCoin = real_object(3002);
+
+  /* O(bag in X), O(chest in Y), P(bag -> chest, if_flag=0), P(coin -> bag, if_flag=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oBag;   zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'P'; zone_table[1].cmd[2].if_flag = 0; zone_table[1].cmd[2].arg1 = oBag;  zone_table[1].cmd[2].arg2 = 2; zone_table[1].cmd[2].arg3 = oChest;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oCoin; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'S';
+
+  /* Delete outer chest (3001): removes O(chest), P(bag->chest), AND nested P(coin->bag). */
+  open_oedit(del, 3001);
+  feed_oedit(del, "x");
+  feed_oedit(del, "y");
+
+  /* Live table keeps only O(bag in X). */
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+}
+
+/* 31. Boot-disabled '*' preserves unconditional MOB_TRIGGER in zedit_save_internally() */
+static void test_zedit_save_preserves_unconditional_tv_after_boot_disabled_star(void)
+{
+  struct descriptor_data *dz = make_builder("StarTvZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = '*';
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].if_flag = 0; zone_table[1].cmd[2].arg1 = MOB_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = r3000;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  OLC_ZONE(dz)->age = 1;
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('*', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT(MOB_TRIGGER, zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
+/* 32. Deleting a zero-cap load cascades conditional dependents so they cannot slide */
+static void test_delete_zero_cap_load_removes_conditional_dependents(void)
+{
+  struct descriptor_data *del_obj = make_builder("ObjDeleter");
+  struct descriptor_data *del_mob = make_builder("MobDeleter");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mKept = real_mobile(3000);
+  mob_rnum mDoomed = real_mobile(3001);
+  obj_rnum oKept = real_object(3000);
+  obj_rnum oDoomed = real_object(3001);
+
+  /* O(kept, max 1), O(doomed, max 0), T(OBJ, if_flag=1): deleting doomed must
+   * remove T so it cannot slide onto kept. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oKept;   zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oDoomed; zone_table[1].cmd[1].arg2 = 0; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = OBJ_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = r3000;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_oedit(del_obj, 3001);
+  feed_oedit(del_obj, "x");
+  feed_oedit(del_obj, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+
+  /* M(kept, max 1), M(doomed, max 0), G(kept_obj, if_flag=1): deleting doomed
+   * must remove G so it cannot slide onto mKept. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mKept;   zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = r3000;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mDoomed; zone_table[1].cmd[1].arg2 = 0; zone_table[1].cmd[1].arg3 = r3000;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = real_object(3000); zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_medit(del_mob, 3001);
+  feed_medit(del_mob, "x");
+  feed_medit(del_mob, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1600,5 +2161,16 @@ int main(void)
   RUN_TEST(test_zedit_save_preserves_tv_across_room_trigger);
   RUN_TEST(test_zedit_rejected_s_does_not_skip_object_delete_renumbering);
   RUN_TEST(test_zedit_header_only_save_preserves_untagged_disabled_star);
+  RUN_TEST(test_delete_room_updates_diagonal_exits_when_diagonals_disabled);
+  RUN_TEST(test_zedit_save_drops_orphaned_tv_for_deleted_mob_and_obj);
+  RUN_TEST(test_live_zone_table_cleans_dependent_cmds_on_mob_and_obj_delete);
+  RUN_TEST(test_medit_delete_cleans_ge_across_intervening_ground_objects);
+  RUN_TEST(test_oedit_delete_cleans_obj_tv_across_room_trigger);
+  RUN_TEST(test_zone_v_cmd_sarg_ownership_no_leak_or_uaf);
+  RUN_TEST(test_medit_delete_removes_conditional_p_for_removed_mob_bag);
+  RUN_TEST(test_zedit_disabled_g_stale_index_does_not_drop_shifted_container_p);
+  RUN_TEST(test_oedit_delete_outer_container_removes_nested_conditional_p);
+  RUN_TEST(test_zedit_save_preserves_unconditional_tv_after_boot_disabled_star);
+  RUN_TEST(test_delete_zero_cap_load_removes_conditional_dependents);
   return UNITY_END();
 }

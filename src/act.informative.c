@@ -548,7 +548,7 @@ void look_at_room(struct char_data *ch, int ignore_brief)
 
 static void look_in_direction(struct char_data *ch, int dir)
 {
-  if (EXIT(ch, dir)) {
+  if (dir >= 0 && dir < DIR_COUNT && EXIT(ch, dir)) {
     if (EXIT(ch, dir)->general_description)
       send_to_char(ch, "%s", EXIT(ch, dir)->general_description);
     else
