@@ -2577,6 +2577,72 @@ static void test_zedit_save_preserves_last_cmd_across_targetless_tv(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[7].command);
 }
 
+/* 43. G/E with no loaded mob and E with invalid wear slot clear last_cmd via ZONE_ERROR */
+static void test_zedit_save_clears_last_cmd_on_ge_zone_errors(void)
+{
+  struct descriptor_data *dz1 = make_builder("NoMobGZedit");
+  struct descriptor_data *dz2 = make_builder("NoMobEZedit");
+  struct descriptor_data *dz3 = make_builder("BadWearEZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mGuard = real_mobile(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds1[5];
+  struct reset_com cmds2[5];
+  struct reset_com cmds3[5];
+
+  /* M(guard,0) -> O(chest,1) -> G(bag,if=0) -> R(chest,if=1) -> P(key->chest) */
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'M'; cmds1[0].arg1 = mGuard; cmds1[0].arg2 = 0; cmds1[0].arg3 = r3000;
+  cmds1[1].command = 'O'; cmds1[1].arg1 = oChest; cmds1[1].arg2 = 1; cmds1[1].arg3 = r3000;
+  cmds1[2].command = 'G'; cmds1[2].if_flag = 0;   cmds1[2].arg1 = oBag;  cmds1[2].arg2 = 1;
+  cmds1[3].command = 'R'; cmds1[3].if_flag = 1;   cmds1[3].arg1 = r3000; cmds1[3].arg2 = oChest;
+  cmds1[4].command = 'P'; cmds1[4].if_flag = 0;   cmds1[4].arg1 = oKey;  cmds1[4].arg2 = 1; cmds1[4].arg3 = oChest;
+
+  open_zedit(dz1, 3000, cmds1, 5);
+  OLC_ZONE(dz1)->age = 1;
+  feed_zedit(dz1, "q");
+  feed_zedit(dz1, "y");
+  TEST_ASSERT_NULL(dz1->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[4].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+
+  /* Same with E(bag, valid wear) when no mob loaded. */
+  memcpy(cmds2, cmds1, sizeof(cmds2));
+  cmds2[2].command = 'E';
+  cmds2[2].arg3 = 0;
+
+  open_zedit(dz2, 3000, cmds2, 5);
+  OLC_ZONE(dz2)->age = 1;
+  feed_zedit(dz2, "q");
+  feed_zedit(dz2, "y");
+  TEST_ASSERT_NULL(dz2->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[4].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+
+  /* M(guard,1) -> O(chest,1) -> E(bag, invalid wear) -> R(chest,if=1) -> P(key->chest) */
+  memcpy(cmds3, cmds2, sizeof(cmds3));
+  cmds3[0].arg2 = 1;
+  cmds3[2].arg3 = NUM_WEARS;
+
+  open_zedit(dz3, 3000, cmds3, 5);
+  OLC_ZONE(dz3)->age = 1;
+  feed_zedit(dz3, "q");
+  feed_zedit(dz3, "y");
+  TEST_ASSERT_NULL(dz3->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[4].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2622,5 +2688,6 @@ int main(void)
   RUN_TEST(test_zedit_save_r_removes_oldest_floor_container_while_p_targets_newest);
   RUN_TEST(test_zedit_save_respects_positive_load_cap_for_r_and_conditional_dependents);
   RUN_TEST(test_zedit_save_preserves_last_cmd_across_targetless_tv);
+  RUN_TEST(test_zedit_save_clears_last_cmd_on_ge_zone_errors);
   return UNITY_END();
 }

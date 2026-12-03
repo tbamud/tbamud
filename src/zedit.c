@@ -390,8 +390,10 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
       tmob = FALSE;
       break;
     case 'G':
-      if (!has_mob)
+      if (!has_mob) {
+        last_cmd = 0;
         break;
+      }
       if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
         objs[num_objs].rnum = cmds[i].arg1;
         objs[num_objs].parent = -1;
@@ -406,8 +408,10 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
       tmob = FALSE;
       break;
     case 'E':
-      if (!has_mob)
+      if (!has_mob) {
+        last_cmd = 0;
         break;
+      }
       if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
         if (cmds[i].arg3 >= 0 && cmds[i].arg3 < NUM_WEARS) {
           objs[num_objs].rnum = cmds[i].arg1;
@@ -417,6 +421,8 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
           num_objs++;
           tobj = TRUE;
           last_cmd = 1;
+        } else {
+          last_cmd = 0;
         }
       } else {
         last_cmd = 0;
@@ -483,9 +489,12 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
       } else if (cmds[i].arg1 == WLD_TRIGGER) {
         if (cmds[i].arg3 != NOWHERE && cmds[i].arg3 <= top_of_world)
           last_cmd = 1;
+        else
+          last_cmd = 0;
       }
       break;
     default:
+      last_cmd = 0;
       break;
     }
   }
