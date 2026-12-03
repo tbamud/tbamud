@@ -67,26 +67,66 @@ static int recorded_cmd_count = 0;
 static int wait_events_created = 0;
 static int mag_alter_objs_calls = 0;
 
-/* Nested detach and child-load callback hooks */
+/* Nested detach, child-load, and leave_otrigger callback hooks */
 static struct char_data *nested_target = NULL;
 static struct trig_data *nested_inner_trig = NULL;
 static int nested_child_load_rnum = NOTHING;
 static int nested_mob_load_rnum = NOTHING;
+static struct obj_data *leave_purge_target = NULL;
+static struct obj_data *leave_move_target = NULL;
+static struct obj_data *leave_pickup_target = NULL;
+static struct obj_data *leave_attach_target = NULL;
+static int leave_attach_rnum = NOTHING;
+static struct room_data *relocated_world = NULL;
+static int relocated_room_rnum = 0;
 
 static struct trig_data *attach_trig_to_mob(struct char_data *ch, int rnum);
 static struct trig_data *attach_trig_to_obj(struct obj_data *obj, int rnum);
 
-static struct obj_data *alloc_heap_obj(const char *short_descr, const char *name)
+static void unlink_obj_from_room(struct obj_data *obj)
+{
+  struct obj_data **pp;
+
+  if (IN_ROOM(obj) == NOWHERE || !world)
+    return;
+
+  for (pp = &world[IN_ROOM(obj)].contents; *pp; pp = &(*pp)->next_content) {
+    if (*pp == obj) {
+      *pp = obj->next_content;
+      break;
+    }
+  }
+  obj->next_content = NULL;
+  IN_ROOM(obj) = NOWHERE;
+}
+
+static void place_obj_in_room(struct obj_data *obj, room_rnum rnum)
+{
+  unlink_obj_from_room(obj);
+  obj->next_content = world[rnum].contents;
+  world[rnum].contents = obj;
+  IN_ROOM(obj) = rnum;
+}
+
+static struct obj_data *alloc_heap_obj_raw(const char *short_descr, const char *name)
 {
   struct obj_data *obj = calloc(1, sizeof(*obj));
 
   obj->item_number = NOTHING;
-  obj->in_room = 0;
+  obj->in_room = NOWHERE;
   obj->worn_on = NOWHERE;
   obj->short_description = (char *)short_descr;
   obj->name = (char *)name;
   obj->next = object_list;
   object_list = obj;
+  place_obj_in_room(obj, 0);
+  return obj;
+}
+
+static struct obj_data *alloc_heap_obj(const char *short_descr, const char *name)
+{
+  struct obj_data *obj = alloc_heap_obj_raw(short_descr, name);
+
   (void)obj_script_id(obj);
   return obj;
 }
@@ -254,6 +294,7 @@ static void destroy_heap_obj(struct obj_data *obj)
 {
   struct obj_data **pp;
 
+  unlink_obj_from_room(obj);
   if (SCRIPT(obj))
     extract_script(obj, OBJ_TRIGGER);
   if (obj->script_id)
@@ -288,6 +329,32 @@ void obj_command_interpreter(struct obj_data *obj, char *argument)
     struct obj_data *child = alloc_heap_obj("a transient child", "child");
     attach_trig_to_obj(child, nested_child_load_rnum);
     load_otrigger(child);
+  } else if (!strcmp(argument, "purge_other_obj") && leave_purge_target) {
+    struct obj_data *victim = leave_purge_target;
+    leave_purge_target = NULL;
+    destroy_heap_obj(victim);
+  } else if (!strcmp(argument, "move_and_pickup_objs")) {
+    if (leave_move_target) {
+      place_obj_in_room(leave_move_target, 1);
+      leave_move_target = NULL;
+    }
+    if (leave_pickup_target) {
+      unlink_obj_from_room(leave_pickup_target);
+      leave_pickup_target = NULL;
+    }
+  } else if (!strcmp(argument, "attach_other_obj") &&
+             leave_attach_target && leave_attach_rnum != NOTHING) {
+    attach_trig_to_obj(leave_attach_target, leave_attach_rnum);
+    leave_attach_target = NULL;
+  } else if (!strcmp(argument, "relocate_world") && relocated_world) {
+    struct obj_data *o;
+    relocated_world[relocated_room_rnum] = world[0];
+    world[0].contents = NULL;
+    for (o = relocated_world[relocated_room_rnum].contents; o; o = o->next_content)
+      IN_ROOM(o) = relocated_room_rnum;
+    world = relocated_world;
+    top_of_world = relocated_room_rnum;
+    relocated_world = NULL;
   }
 }
 
@@ -653,6 +720,13 @@ void setUp(void)
   nested_inner_trig = NULL;
   nested_child_load_rnum = NOTHING;
   nested_mob_load_rnum = NOTHING;
+  leave_purge_target = NULL;
+  leave_move_target = NULL;
+  leave_pickup_target = NULL;
+  leave_attach_target = NULL;
+  leave_attach_rnum = NOTHING;
+  relocated_world = NULL;
+  relocated_room_rnum = 0;
   trigger_list = NULL;
 
   memset(&config_info, 0, sizeof(config_info));
@@ -730,6 +804,15 @@ void tearDown(void)
     extract_script(&test_helper_mob, MOB_TRIGGER);
   if (SCRIPT(&test_obj))
     extract_script(&test_obj, OBJ_TRIGGER);
+  {
+    struct obj_data *obj = object_list;
+    while (obj) {
+      struct obj_data *next = obj->next;
+      if (obj != &test_obj)
+        destroy_heap_obj(obj);
+      obj = next;
+    }
+  }
   if (SCRIPT(&test_rooms[0]))
     extract_script(&test_rooms[0], WLD_TRIGGER);
   while (SCRIPT_MEM(&test_mob)) {
@@ -1705,6 +1788,154 @@ static void test_self_purged_npc_skips_subsequent_triggers(void)
   TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[1]);
 }
 
+/* If the first room object's leave trigger purges and frees the next object in
+ * room->contents, leave_otrigger() must skip the purged object without reading
+ * freed memory and still run the surviving third object. */
+static void test_leave_otrigger_skips_purged_successor_and_runs_survivor(void)
+{
+  static const char *const lines1[] = { "purge_other_obj" };
+  static const char *const lines2[] = { "say purged_should_not_run" };
+  static const char *const lines3[] = { "say survivor_ran" };
+  int r1 = register_trig_proto(9100, "Leave1", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines1, 1);
+  int r2 = register_trig_proto(9101, "Leave2", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines2, 1);
+  int r3 = register_trig_proto(9102, "Leave3", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines3, 1);
+  struct obj_data *obj3 = alloc_heap_obj("obj3", "obj3");
+  struct obj_data *obj2 = alloc_heap_obj("obj2", "obj2");
+  struct obj_data *obj1 = alloc_heap_obj("obj1", "obj1");
+
+  /* room->contents order is obj1 -> obj2 -> obj3 -> &test_obj */
+  attach_trig_to_obj(obj1, r1);
+  attach_trig_to_obj(obj2, r2);
+  attach_trig_to_obj(obj3, r3);
+  leave_purge_target = obj2;
+
+  TEST_ASSERT_EQUAL_INT(1, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("purge_other_obj", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say survivor_ran", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_INT(0, trig_index[r2]->number);
+}
+
+/* Objects moved to another room or removed from the room (IN_ROOM == NOWHERE)
+ * by an earlier leave trigger must not fire for the original room. */
+static void test_leave_otrigger_skips_moved_and_picked_up_objects(void)
+{
+  static const char *const lines1[] = { "move_and_pickup_objs" };
+  static const char *const lines2[] = { "say moved_should_not_run" };
+  static const char *const lines3[] = { "say picked_up_should_not_run" };
+  int r1 = register_trig_proto(9110, "Mover", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines1, 1);
+  int r2 = register_trig_proto(9111, "MovedObj", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines2, 1);
+  int r3 = register_trig_proto(9112, "PickedUpObj", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines3, 1);
+  struct obj_data *obj3 = alloc_heap_obj("obj3", "obj3");
+  struct obj_data *obj2 = alloc_heap_obj("obj2", "obj2");
+  struct obj_data *obj1 = alloc_heap_obj("obj1", "obj1");
+
+  test_rooms[1].number = 8301;
+  test_rooms[1].name = "Other Room";
+  top_of_world = 1;
+
+  attach_trig_to_obj(obj1, r1);
+  attach_trig_to_obj(obj2, r2);
+  attach_trig_to_obj(obj3, r3);
+  leave_move_target = obj2;
+  leave_pickup_target = obj3;
+
+  TEST_ASSERT_EQUAL_INT(1, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("move_and_pickup_objs", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_INT(1, IN_ROOM(obj2));
+  TEST_ASSERT_EQUAL_INT(NOWHERE, IN_ROOM(obj3));
+}
+
+/* A blocking return (0) from an earlier trigger is preserved even when it
+ * purges the next object and a later object returns 1. */
+static void test_leave_otrigger_preserves_blocking_return_across_purge(void)
+{
+  static const char *const lines1[] = { "purge_other_obj", "return 0" };
+  static const char *const lines2[] = { "say purged_should_not_run" };
+  static const char *const lines3[] = { "say third_ran", "return 1" };
+  int r1 = register_trig_proto(9120, "BlockAndPurge", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines1, 2);
+  int r2 = register_trig_proto(9121, "Purged", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines2, 1);
+  int r3 = register_trig_proto(9122, "Third", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines3, 2);
+  struct obj_data *obj3 = alloc_heap_obj("obj3", "obj3");
+  struct obj_data *obj2 = alloc_heap_obj("obj2", "obj2");
+  struct obj_data *obj1 = alloc_heap_obj("obj1", "obj1");
+
+  attach_trig_to_obj(obj1, r1);
+  attach_trig_to_obj(obj2, r2);
+  attach_trig_to_obj(obj3, r3);
+  leave_purge_target = obj2;
+
+  TEST_ASSERT_EQUAL_INT(0, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("purge_other_obj", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say third_ran", recorded_cmds[1]);
+}
+
+/* An object already in room->contents with no script_id yet that receives an
+ * OTRIG_LEAVE trigger from an earlier leave script still gets a chance to run
+ * in the same pass because the snapshot assigns its UID via obj_script_id(). */
+static void test_leave_otrigger_runs_newly_attached_trigger_on_existing_room_object(void)
+{
+  static const char *const lines1[] = { "attach_other_obj" };
+  static const char *const lines2[] = { "say attached_ran", "return 0" };
+  int r1 = register_trig_proto(9130, "Attacher", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines1, 1);
+  int r2 = register_trig_proto(9131, "Attached", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines2, 2);
+  struct obj_data *obj2 = alloc_heap_obj_raw("obj2", "obj2");
+  struct obj_data *obj1 = alloc_heap_obj_raw("obj1", "obj1");
+
+  attach_trig_to_obj(obj1, r1);
+  leave_attach_target = obj2;
+  leave_attach_rnum = r2;
+
+  TEST_ASSERT_EQUAL_INT(0, obj2->script_id);
+  TEST_ASSERT_EQUAL_INT(0, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_NOT_EQUAL(0, obj2->script_id);
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("attach_other_obj", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say attached_ran", recorded_cmds[1]);
+}
+
+/* Rooms with no OTRIG_LEAVE objects take the fast path without assigning
+ * script IDs to mundane floor items. */
+static void test_leave_otrigger_no_triggers_assigns_no_script_ids(void)
+{
+  struct obj_data *plain = alloc_heap_obj_raw("a plain rock", "rock");
+
+  TEST_ASSERT_EQUAL_INT(0, plain->script_id);
+  TEST_ASSERT_EQUAL_INT(1, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(0, plain->script_id);
+}
+
+/* If a nested script relocates or reindexes world[], objects still in the
+ * source room (same vnum) must still run their leave triggers and preserve a
+ * blocking return (0). */
+static void test_leave_otrigger_survives_world_relocation(void)
+{
+  static struct room_data new_world[2];
+  static const char *const lines1[] = { "relocate_world" };
+  static const char *const lines2[] = { "say veto_after_reloc", "return 0" };
+  int r1 = register_trig_proto(9140, "Relocator", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines1, 1);
+  int r2 = register_trig_proto(9141, "VetoObj", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines2, 2);
+  struct obj_data *obj2 = alloc_heap_obj("obj2", "obj2");
+  struct obj_data *obj1 = alloc_heap_obj("obj1", "obj1");
+
+  memset(new_world, 0, sizeof(new_world));
+  new_world[0].number = 8299;
+  new_world[0].name = "Inserted Room";
+
+  attach_trig_to_obj(obj1, r1);
+  attach_trig_to_obj(obj2, r2);
+  relocated_world = new_world;
+  relocated_room_rnum = 1;
+
+  TEST_ASSERT_EQUAL_INT(0, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("relocate_world", recorded_cmds[0]);
+  TEST_ASSERT_EQUAL_STRING("say veto_after_reloc", recorded_cmds[1]);
+  TEST_ASSERT_EQUAL_INT(1, IN_ROOM(obj2));
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -1727,5 +1958,11 @@ int main(void)
   RUN_TEST(test_nested_entry_mpurge_followed_by_enter_wtrigger_and_mob_cast_stop_mob);
   RUN_TEST(test_player_trigger_resets_after_quit_or_cast_death);
   RUN_TEST(test_self_purged_npc_skips_subsequent_triggers);
+  RUN_TEST(test_leave_otrigger_skips_purged_successor_and_runs_survivor);
+  RUN_TEST(test_leave_otrigger_skips_moved_and_picked_up_objects);
+  RUN_TEST(test_leave_otrigger_preserves_blocking_return_across_purge);
+  RUN_TEST(test_leave_otrigger_runs_newly_attached_trigger_on_existing_room_object);
+  RUN_TEST(test_leave_otrigger_no_triggers_assigns_no_script_ids);
+  RUN_TEST(test_leave_otrigger_survives_world_relocation);
   return UNITY_END();
 }
