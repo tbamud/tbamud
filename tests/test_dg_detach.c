@@ -108,7 +108,7 @@ static void place_obj_in_room(struct obj_data *obj, room_rnum rnum)
   IN_ROOM(obj) = rnum;
 }
 
-static struct obj_data *alloc_heap_obj(const char *short_descr, const char *name)
+static struct obj_data *alloc_heap_obj_raw(const char *short_descr, const char *name)
 {
   struct obj_data *obj = calloc(1, sizeof(*obj));
 
@@ -120,6 +120,13 @@ static struct obj_data *alloc_heap_obj(const char *short_descr, const char *name
   obj->next = object_list;
   object_list = obj;
   place_obj_in_room(obj, 0);
+  return obj;
+}
+
+static struct obj_data *alloc_heap_obj(const char *short_descr, const char *name)
+{
+  struct obj_data *obj = alloc_heap_obj_raw(short_descr, name);
+
   (void)obj_script_id(obj);
   return obj;
 }
@@ -1865,25 +1872,39 @@ static void test_leave_otrigger_preserves_blocking_return_across_purge(void)
   TEST_ASSERT_EQUAL_STRING("say third_ran", recorded_cmds[1]);
 }
 
-/* An object already in room->contents that receives an OTRIG_LEAVE trigger
- * from an earlier leave script still gets a chance to run in the same pass. */
+/* An object already in room->contents with no script_id yet that receives an
+ * OTRIG_LEAVE trigger from an earlier leave script still gets a chance to run
+ * in the same pass because the snapshot assigns its UID via obj_script_id(). */
 static void test_leave_otrigger_runs_newly_attached_trigger_on_existing_room_object(void)
 {
   static const char *const lines1[] = { "attach_other_obj" };
   static const char *const lines2[] = { "say attached_ran", "return 0" };
   int r1 = register_trig_proto(9130, "Attacher", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines1, 1);
   int r2 = register_trig_proto(9131, "Attached", OBJ_TRIGGER, OTRIG_LEAVE, 100, NULL, lines2, 2);
-  struct obj_data *obj2 = alloc_heap_obj("obj2", "obj2");
-  struct obj_data *obj1 = alloc_heap_obj("obj1", "obj1");
+  struct obj_data *obj2 = alloc_heap_obj_raw("obj2", "obj2");
+  struct obj_data *obj1 = alloc_heap_obj_raw("obj1", "obj1");
 
   attach_trig_to_obj(obj1, r1);
   leave_attach_target = obj2;
   leave_attach_rnum = r2;
 
+  TEST_ASSERT_EQUAL_INT(0, obj2->script_id);
   TEST_ASSERT_EQUAL_INT(0, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_NOT_EQUAL(0, obj2->script_id);
   TEST_ASSERT_EQUAL_INT(2, recorded_cmd_count);
   TEST_ASSERT_EQUAL_STRING("attach_other_obj", recorded_cmds[0]);
   TEST_ASSERT_EQUAL_STRING("say attached_ran", recorded_cmds[1]);
+}
+
+/* Rooms with no OTRIG_LEAVE objects take the fast path without assigning
+ * script IDs to mundane floor items. */
+static void test_leave_otrigger_no_triggers_assigns_no_script_ids(void)
+{
+  struct obj_data *plain = alloc_heap_obj_raw("a plain rock", "rock");
+
+  TEST_ASSERT_EQUAL_INT(0, plain->script_id);
+  TEST_ASSERT_EQUAL_INT(1, leave_otrigger(&test_rooms[0], &test_actor, 0));
+  TEST_ASSERT_EQUAL_INT(0, plain->script_id);
 }
 
 /* If a nested script relocates or reindexes world[], objects still in the
@@ -1941,6 +1962,7 @@ int main(void)
   RUN_TEST(test_leave_otrigger_skips_moved_and_picked_up_objects);
   RUN_TEST(test_leave_otrigger_preserves_blocking_return_across_purge);
   RUN_TEST(test_leave_otrigger_runs_newly_attached_trigger_on_existing_room_object);
+  RUN_TEST(test_leave_otrigger_no_triggers_assigns_no_script_ids);
   RUN_TEST(test_leave_otrigger_survives_world_relocation);
   return UNITY_END();
 }
