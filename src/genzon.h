@@ -19,6 +19,8 @@ int count_commands(struct reset_com *list);
 void add_cmd_to_list(struct reset_com **list, struct reset_com *newcmd, int pos);
 int new_command(struct zone_data *zone, int pos);
 void delete_zone_command(struct zone_data *zone, int pos);
+int zone_rnum_list_contains(const int *list, int count, int rnum);
+void zone_rnum_list_add(int **list, int *count, int *cap, int rnum);
 zone_rnum real_zone_by_thing(room_vnum vznum);
 void create_world_index(int znum, const char *type);
 int remove_world_index(int znum, const char *type);

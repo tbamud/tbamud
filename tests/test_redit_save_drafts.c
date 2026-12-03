@@ -603,6 +603,63 @@ static void test_two_open_drafts_do_not_alias_or_double_renumber_diagonal_exits(
   TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[saved_rnum].dir_option[SOUTHWEST]->to_room);
 }
 
+static void test_redit_save_preserves_exit_key_and_prunes_blank_exit(void)
+{
+  const room_vnum initial[] = { 100, 200 };
+  struct descriptor_data saver;
+  struct oasis_olc_data saver_olc;
+  struct room_data *draft_room;
+  struct room_direction_data *ne_exit, *n_exit, *blank_exit;
+  room_rnum saved_rnum;
+
+  init_world_rooms(initial, 2);
+
+  memset(&saver, 0, sizeof(saver));
+  memset(&saver_olc, 0, sizeof(saver_olc));
+
+  draft_room = make_draft_room(100, 0);
+
+  /* Diagonal exit with only a key configured (no destination, flags, or text). */
+  CREATE(ne_exit, struct room_direction_data, 1);
+  ne_exit->to_room = NOWHERE;
+  ne_exit->key = 3010;
+  draft_room->dir_option[NORTHEAST] = ne_exit;
+
+  /* A key-0 exit with no door flags, destination, or strings is the loader's
+   * form of a blank "0 0 -1" block and must be pruned. */
+  CREATE(n_exit, struct room_direction_data, 1);
+  n_exit->to_room = NOWHERE;
+  n_exit->key = 0;
+  draft_room->dir_option[NORTH] = n_exit;
+
+  /* Truly blank exit (to_room == NOWHERE, key == NOTHING, no flags/text) is pruned. */
+  CREATE(blank_exit, struct room_direction_data, 1);
+  blank_exit->to_room = NOWHERE;
+  blank_exit->key = NOTHING;
+  draft_room->dir_option[EAST] = blank_exit;
+
+  saver_olc.room = draft_room;
+  saver_olc.number = 100;
+  saver_olc.zone_num = 0;
+  saver.olc = &saver_olc;
+  STATE(&saver) = CON_REDIT;
+  descriptor_list = &saver;
+
+  /* Saving after diagonals are disabled must still keep the diagonal exit's key. */
+  CONFIG_DIAGONAL_DIRS = FALSE;
+  redit_save_internally(&saver);
+
+  saved_rnum = real_room(100);
+  TEST_ASSERT_NOT_EQUAL_UINT16(NOWHERE, saved_rnum);
+  TEST_ASSERT_NOT_NULL(world[saved_rnum].dir_option[NORTHEAST]);
+  TEST_ASSERT_EQUAL_UINT16(3010, world[saved_rnum].dir_option[NORTHEAST]->key);
+  TEST_ASSERT_EQUAL_UINT16(NOWHERE, world[saved_rnum].dir_option[NORTHEAST]->to_room);
+  TEST_ASSERT_NULL(world[saved_rnum].dir_option[NORTH]);
+  TEST_ASSERT_NULL(world[saved_rnum].dir_option[EAST]);
+
+  free_room(draft_room);
+}
+
 static void test_new_command_zero_initializes_reset_com(void)
 {
   struct zone_data draft_zone;
@@ -634,6 +691,7 @@ int main(void)
   RUN_TEST(test_add_room_skips_incomplete_editor_descriptors_safely);
   RUN_TEST(test_add_room_updates_diagonal_draft_exit_while_diagonals_disabled);
   RUN_TEST(test_two_open_drafts_do_not_alias_or_double_renumber_diagonal_exits);
+  RUN_TEST(test_redit_save_preserves_exit_key_and_prunes_blank_exit);
   RUN_TEST(test_new_command_zero_initializes_reset_com);
   return UNITY_END();
 }

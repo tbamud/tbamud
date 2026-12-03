@@ -112,7 +112,7 @@ void random_mtrigger(char_data *ch)
   trig_data *t;
 
   /* This trigger is only called if a char is in the zone without nohassle. */
-  if (!SCRIPT_CHECK(ch, MTRIG_RANDOM) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_CHECK(ch, MTRIG_RANDOM) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
@@ -129,7 +129,7 @@ void bribe_mtrigger(char_data *ch, char_data *actor, int amount)
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
 
-  if (!SCRIPT_CHECK(ch, MTRIG_BRIBE) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_CHECK(ch, MTRIG_BRIBE) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
@@ -155,11 +155,11 @@ void greet_memory_mtrigger(char_data *actor)
     return;
 
   for (ch = world[IN_ROOM(actor)].people; ch; ch = ch->next_in_room) {
-    if (!SCRIPT_MEM(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
+    if (!SCRIPT_MEM(ch) || DEAD(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
         AFF_FLAGGED(ch, AFF_CHARM))
       continue;
     /* find memory line with command only */
-    for (mem = SCRIPT_MEM(ch); mem && SCRIPT_MEM(ch); mem = next_mem) {
+    for (mem = SCRIPT_MEM(ch); mem && SCRIPT_MEM(ch) && !DEAD(ch); mem = next_mem) {
       next_mem = mem->next;
       if (char_script_id(actor)!=mem->id) continue;
       if (mem->cmd) {
@@ -212,7 +212,7 @@ int greet_mtrigger(char_data *actor, int dir)
     struct trig_walk_guard walk;
 
     if (!SCRIPT_CHECK(ch, MTRIG_GREET | MTRIG_GREET_ALL) ||
-        !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
+        DEAD(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
         AFF_FLAGGED(ch, AFF_CHARM))
       continue;
 
@@ -230,6 +230,8 @@ int greet_mtrigger(char_data *actor, int dir)
         ADD_UID_VAR(buf, t, char_script_id(actor), "actor", 0);
         intermediate = script_driver(&ch, t, MOB_TRIGGER, TRIG_NEW);
         if (!intermediate) final = FALSE;
+        if (DEAD(ch))
+          break;
         continue;
       }
     }
@@ -245,13 +247,13 @@ void entry_memory_mtrigger(char_data *ch)
   struct script_memory *mem;
   char buf[MAX_INPUT_LENGTH];
 
-  if (!SCRIPT_MEM(ch) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_MEM(ch) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return;
 
-  for (actor = world[IN_ROOM(ch)].people; actor && SCRIPT_MEM(ch);
+  for (actor = world[IN_ROOM(ch)].people; actor && SCRIPT_MEM(ch) && !DEAD(ch);
        actor = actor->next_in_room) {
     if (actor!=ch && SCRIPT_MEM(ch)) {
-      for (mem = SCRIPT_MEM(ch); mem && SCRIPT_MEM(ch); ) {
+      for (mem = SCRIPT_MEM(ch); mem && SCRIPT_MEM(ch) && !DEAD(ch); ) {
         struct script_memory *next_mem = mem->next;
         if (char_script_id(actor)==mem->id) {
           struct script_memory *prev;
@@ -287,7 +289,7 @@ int entry_mtrigger(char_data *ch)
 {
   trig_data *t;
 
-  if (!SCRIPT_CHECK(ch, MTRIG_ENTRY) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_CHECK(ch, MTRIG_ENTRY) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return 1;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
@@ -312,7 +314,7 @@ int command_mtrigger(char_data *actor, char *cmd, char *argument)
   for (ch = world[IN_ROOM(actor)].people; ch; ch = ch_next) {
     ch_next = ch->next_in_room;
 
-    if (SCRIPT_CHECK(ch, MTRIG_COMMAND) && !AFF_FLAGGED(ch, AFF_CHARM) &&
+    if (SCRIPT_CHECK(ch, MTRIG_COMMAND) && !DEAD(ch) && !AFF_FLAGGED(ch, AFF_CHARM) &&
        ((actor!=ch) || CONFIG_SCRIPT_PLAYERS)) {
       struct trig_walk_guard walk;
 
@@ -342,6 +344,8 @@ int command_mtrigger(char_data *actor, char *cmd, char *argument)
             pop_trig_walk(&walk);
             return 1;
           }
+          if (DEAD(ch))
+            break;
         }
       }
       pop_trig_walk(&walk);
@@ -361,7 +365,7 @@ void speech_mtrigger(char_data *actor, char *str)
   {
     ch_next = ch->next_in_room;
 
-    if (SCRIPT_CHECK(ch, MTRIG_SPEECH) && AWAKE(ch) &&
+    if (SCRIPT_CHECK(ch, MTRIG_SPEECH) && !DEAD(ch) && AWAKE(ch) &&
         !AFF_FLAGGED(ch, AFF_CHARM) && ((actor!=ch) || CONFIG_SCRIPT_PLAYERS))
       for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
         if (!TRIGGER_CHECK(t, MTRIG_SPEECH))
@@ -391,7 +395,7 @@ void act_mtrigger(const char_data *ch, char *str, char_data *actor,
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
 
-  if (SCRIPT_CHECK(ch, MTRIG_ACT) && !AFF_FLAGGED(ch, AFF_CHARM) &&
+  if (SCRIPT_CHECK(ch, MTRIG_ACT) && !DEAD(ch) && !AFF_FLAGGED(ch, AFF_CHARM) &&
       (actor!=ch))
     for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next)  {
       if (!TRIGGER_CHECK(t, MTRIG_ACT))
@@ -433,7 +437,7 @@ void fight_mtrigger(char_data *ch)
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
 
-  if (!SCRIPT_CHECK(ch, MTRIG_FIGHT) || !FIGHTING(ch) ||
+  if (!SCRIPT_CHECK(ch, MTRIG_FIGHT) || DEAD(ch) || !FIGHTING(ch) ||
       AFF_FLAGGED(ch, AFF_CHARM))
     return;
 
@@ -458,7 +462,7 @@ void hitprcnt_mtrigger(char_data *ch)
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
 
-  if (!SCRIPT_CHECK(ch, MTRIG_HITPRCNT) || !FIGHTING(ch) ||
+  if (!SCRIPT_CHECK(ch, MTRIG_HITPRCNT) || DEAD(ch) || !FIGHTING(ch) ||
       AFF_FLAGGED(ch, AFF_CHARM))
     return;
 
@@ -480,6 +484,9 @@ int receive_mtrigger(char_data *ch, char_data *actor, obj_data *obj)
   char buf[MAX_INPUT_LENGTH];
   int ret_val;
   long object_id = obj_script_id(obj);
+
+  if (DEAD(ch))
+    return 0;
 
   if (!SCRIPT_CHECK(ch, MTRIG_RECEIVE) || AFF_FLAGGED(ch, AFF_CHARM))
     return 1;
@@ -507,7 +514,7 @@ int death_mtrigger(char_data *ch, char_data *actor)
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
 
-  if (!SCRIPT_CHECK(ch, MTRIG_DEATH) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_CHECK(ch, MTRIG_DEATH) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return 1;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
@@ -527,7 +534,7 @@ void load_mtrigger(char_data *ch)
   trig_data *t;
   int result = 0;
 
-  if (!SCRIPT_CHECK(ch, MTRIG_LOAD))
+  if (!SCRIPT_CHECK(ch, MTRIG_LOAD) || DEAD(ch))
     return;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
@@ -554,7 +561,7 @@ int cast_mtrigger(char_data *actor, char_data *ch, int spellnum)
   if (ch == NULL)
     return 1;
 
-  if (!SCRIPT_CHECK(ch, MTRIG_CAST) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_CHECK(ch, MTRIG_CAST) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return 1;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
@@ -579,7 +586,7 @@ int damage_mtrigger(char_data *actor, char_data *victim, int dam, int attacktype
   if (victim == NULL)
     return dam;
 
-  if (!SCRIPT_CHECK(victim, MTRIG_DAMAGE) || AFF_FLAGGED(victim, AFF_CHARM))
+  if (!SCRIPT_CHECK(victim, MTRIG_DAMAGE) || DEAD(victim) || AFF_FLAGGED(victim, AFF_CHARM))
     return dam;
 
   for (t = TRIGGERS(SCRIPT(victim)); t; t = t->next) {
@@ -609,7 +616,7 @@ int leave_mtrigger(char_data *actor, int dir)
 
   for (ch = world[IN_ROOM(actor)].people; ch; ch = ch->next_in_room) {
     if (!SCRIPT_CHECK(ch, MTRIG_LEAVE) ||
-        !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
+        DEAD(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
         AFF_FLAGGED(ch, AFF_CHARM))
       continue;
 
@@ -636,7 +643,7 @@ int door_mtrigger(char_data *actor, int subcmd, int dir)
 
   for (ch = world[IN_ROOM(actor)].people; ch; ch = ch->next_in_room) {
     if (!SCRIPT_CHECK(ch, MTRIG_DOOR) ||
-        !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
+        DEAD(ch) || !AWAKE(ch) || FIGHTING(ch) || (ch == actor) ||
         AFF_FLAGGED(ch, AFF_CHARM))
       continue;
 
@@ -662,7 +669,7 @@ void time_mtrigger(char_data *ch)
   char buf[MAX_INPUT_LENGTH];
 
   /* This trigger is called if the hour is the same as specified in Narg. */
-  if (!SCRIPT_CHECK(ch, MTRIG_TIME) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (!SCRIPT_CHECK(ch, MTRIG_TIME) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
     return;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
@@ -802,7 +809,7 @@ int cmd_otrig(obj_data *obj, char_data *actor, char *cmd,
   return 0;
 }
 
-struct command_otrigger_object {
+struct otrigger_object {
   obj_data *obj;
   long id;
 };
@@ -814,7 +821,7 @@ struct command_otrigger_object {
 static int command_otrigger_list(obj_data *list, char_data *actor, char *cmd,
                                  char *argument, int type, room_rnum room)
 {
-  struct command_otrigger_object *objects;
+  struct otrigger_object *objects;
   obj_data *obj;
   size_t count = 0, i = 0;
 
@@ -824,7 +831,7 @@ static int command_otrigger_list(obj_data *list, char_data *actor, char *cmd,
   if (!count)
     return 0;
 
-  CREATE(objects, struct command_otrigger_object, count);
+  CREATE(objects, struct otrigger_object, count);
   for (obj = list; obj; obj = obj->next_content) {
     objects[i].obj = obj;
     objects[i++].id = obj_script_id(obj);
@@ -1033,19 +1040,52 @@ int cast_otrigger(char_data *actor, obj_data *obj, int spellnum)
 
 int leave_otrigger(room_data *room, char_data *actor, int dir)
 {
+  struct otrigger_object *objects;
   trig_data *t;
   char buf[MAX_INPUT_LENGTH];
-  int temp, final = 1;
-  obj_data *obj, *obj_next;
+  int temp, final = 1, has_leave_trig = FALSE;
+  obj_data *obj;
+  room_vnum origin_vnum;
+  size_t count = 0, i = 0;
 
   if (!valid_dg_target(actor, DG_ALLOW_GODS))
     return 1;
 
-  for (obj = room->contents; obj; obj = obj_next) {
+  for (obj = room->contents; obj; obj = obj->next_content) {
+    count++;
+    if (SCRIPT_CHECK(obj, OTRIG_LEAVE))
+      has_leave_trig = TRUE;
+  }
+
+  if (!has_leave_trig)
+    return 1;
+
+  /* Capture the source room's vnum before running any script: a nested room
+   * edit can relocate or reindex world[], invalidating the original room
+   * pointer even for objects that never left this room. */
+  origin_vnum = room->number;
+
+  /* Snapshot the room's objects by unique ID before running any script: a
+   * leave trigger can purge or move another object in the room (including the
+   * next one in room->contents), which would otherwise leave a raw next
+   * pointer dangling or visit an object that is no longer in this room. */
+  CREATE(objects, struct otrigger_object, count);
+  for (obj = room->contents; obj; obj = obj->next_content) {
+    objects[i].obj = obj;
+    objects[i++].id = obj_script_id(obj);
+  }
+
+  for (i = 0; i < count; i++) {
     trig_data *next_trig;
     struct trig_walk_guard walk;
 
-    obj_next = obj->next_content;
+    if (!has_obj_by_uid_in_lookup_table(objects[i].id))
+      continue;
+
+    obj = objects[i].obj;
+    if (IN_ROOM(obj) == NOWHERE || world[IN_ROOM(obj)].number != origin_vnum)
+      continue;
+
     if (!SCRIPT_CHECK(obj, OTRIG_LEAVE))
       continue;
 
@@ -1065,7 +1105,7 @@ int leave_otrigger(room_data *room, char_data *actor, int dir)
         if (temp == 0)
           final = 0;
         /* Purged by its own script: its triggers went with it, and
-         * obj_next carries the room walk on. */
+         * the snapshot carries the room walk on. */
         if (!obj)
           break;
       }
@@ -1073,6 +1113,7 @@ int leave_otrigger(room_data *room, char_data *actor, int dir)
     pop_trig_walk(&walk);
   }
 
+  free(objects);
   return final;
 }
 

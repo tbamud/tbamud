@@ -262,6 +262,22 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_exp_gain APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
 
+    # Section GC drops unrelated limits.c and class.c helpers beyond gain_exp_regardless()/level_exp().
+    add_mud_test(test_advance
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/constants.c
+        ${MUD_SRCDIR}/class.c
+        ${MUD_SRCDIR}/limits.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_advance.c
+    )
+    target_compile_options(test_advance PRIVATE -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_advance APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_advance APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+
     # Exercises detaching triggers while script_driver_default() or
     # dg_triggers.c walks them, plus cast_otrigger() through call_magic().
     add_mud_test(test_dg_detach
@@ -353,10 +369,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
     add_executable(test_genolc_savers
         ${UNITY_SRC}
         ${CMAKE_CURRENT_SOURCE_DIR}/test_genolc_savers.c
+        ${MUD_SRCDIR}/constants.c
         ${MUD_SRCDIR}/genmob.c
         ${MUD_SRCDIR}/genobj.c
         ${MUD_SRCDIR}/genwld.c
-        ${MUD_SRCDIR}/genolc.c
         ${MUD_SRCDIR}/genzon.c
     )
     target_include_directories(test_genolc_savers PRIVATE ${TEST_INCLUDES})
@@ -386,6 +402,29 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         set_property(TARGET test_db APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
     endif()
     add_test(NAME test_db COMMAND test_db)
+
+    add_executable(test_diagonal_exits
+        ${UNITY_SRC}
+        ${STUBS_SRC}
+        ${MUD_SRCDIR}/utils.c
+        ${MUD_SRCDIR}/random.c
+        ${MUD_SRCDIR}/constants.c
+        ${MUD_SRCDIR}/lists.c
+        ${MUD_SRCDIR}/handler.c
+        ${MUD_SRCDIR}/interpreter.c
+        ${MUD_SRCDIR}/act.movement.c
+        ${MUD_SRCDIR}/act.informative.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_diagonal_exits.c
+    )
+    target_include_directories(test_diagonal_exits PRIVATE ${TEST_INCLUDES})
+    target_compile_options(test_diagonal_exits PRIVATE ${TEST_CFLAGS}
+        -ffunction-sections -fdata-sections)
+    if(APPLE)
+        set_property(TARGET test_diagonal_exits APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-dead_strip")
+    else()
+        set_property(TARGET test_diagonal_exits APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--gc-sections")
+    endif()
+    add_test(NAME test_diagonal_exits COMMAND test_diagonal_exits)
 
     add_executable(test_world_editor_delete
         ${UNITY_SRC}

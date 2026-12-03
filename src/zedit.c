@@ -25,7 +25,6 @@
 
 /* local functions */
 static int start_change_command(struct descriptor_data *d, int pos);
-static void zedit_setup(struct descriptor_data *d, int room_num);
 static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum bottom, room_vnum top);
 static void zedit_save_internally(struct descriptor_data *d);
 static int zedit_save_to_disk(int zone_num);
@@ -198,7 +197,7 @@ ACMD(do_oasis_zedit)
     GET_NAME(ch), zone_table[OLC_ZNUM(d)].number, GET_OLC_ZONE(ch));
 }
 
-static void zedit_setup(struct descriptor_data *d, int room_num)
+void zedit_setup(struct descriptor_data *d, int room_num)
 {
   struct zone_data *zone;
   int subcmd = 0, count = 0, cmd_room = NOWHERE, i;
@@ -230,22 +229,25 @@ static void zedit_setup(struct descriptor_data *d, int room_num)
 
   /* Add all entries in zone_table that relate to this room. */
   while (ZCMD(OLC_ZNUM(d), subcmd).command != 'S') {
-    switch (ZCMD(OLC_ZNUM(d), subcmd).command) {
+    struct reset_com entry = ZCMD(OLC_ZNUM(d), subcmd);
+    entry.orig_cmd = '\0';
+
+    switch (entry.command) {
     case 'M':
     case 'O':
     case 'T':
     case 'V':
-      cmd_room = ZCMD(OLC_ZNUM(d), subcmd).arg3;
+      cmd_room = entry.arg3;
       break;
     case 'D':
     case 'R':
-      cmd_room = ZCMD(OLC_ZNUM(d), subcmd).arg1;
+      cmd_room = entry.arg1;
       break;
     default:
       break;
     }
     if (cmd_room == room_num) {
-      add_cmd_to_list(&(zone->cmd), &ZCMD(OLC_ZNUM(d), subcmd), count);
+      add_cmd_to_list(&(zone->cmd), &entry, count);
       count++;
     }
     subcmd++;
@@ -308,7 +310,10 @@ static void zedit_save_internally(struct descriptor_data *d)
 {
   int	mobloaded = FALSE,
 	objloaded = FALSE,
+	tmob_valid = FALSE,
+	tobj_valid = FALSE,
 	subcmd, pos, i;
+  int *del_containers = NULL, num_del = 0, cap_del = 0;
   room_rnum room_num = real_room(OLC_NUM(d));
 
   if (room_num == NOWHERE) {
@@ -331,21 +336,67 @@ static void zedit_save_internally(struct descriptor_data *d)
       /* Possible fail cases. */
       case 'G':
       case 'E':
-        if (mobloaded)
+        if (mobloaded) {
+          tmob_valid = FALSE;
+          tobj_valid = TRUE;
+          num_del = 0;
           break;
+        }
         write_to_output(d, "Equip/Give command not saved since no mob was loaded first.\r\n");
+        zone_rnum_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
+        tmob_valid = FALSE;
+        tobj_valid = FALSE;
         continue;
       case 'P':
-        if (objloaded)
+        if (MYCMD.if_flag &&
+            zone_rnum_list_contains(del_containers, num_del, MYCMD.arg3)) {
+          write_to_output(d, "Put command not saved since its container load was removed.\r\n");
+          zone_rnum_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
+          tmob_valid = FALSE;
+          tobj_valid = FALSE;
+          continue;
+        }
+        if (objloaded) {
+          tmob_valid = FALSE;
+          tobj_valid = TRUE;
+          num_del = 0;
           break;
+        }
         write_to_output(d, "Put command not saved since another object was not loaded first.\r\n");
+        tmob_valid = FALSE;
+        tobj_valid = FALSE;
         continue;
+      case 'T':
+      case 'V':
+        /* Mobile- and object-targeted T/V attach to reset_zone()'s tmob/tobj.
+         * If the load that supplied that target was deleted, drop the T/V so
+         * it cannot silently move onto an earlier mobile or object.
+         * Room-targeted T/V (WLD_TRIGGER) leave reset_zone()'s mob, tmob, and
+         * tobj untouched, so preserve loader/target state across them. */
+        if (MYCMD.arg1 == MOB_TRIGGER) {
+          if (!tmob_valid) {
+            write_to_output(d, "Mobile trigger/variable command not saved since no mob was loaded first.\r\n");
+            continue;
+          }
+        } else if (MYCMD.arg1 == OBJ_TRIGGER) {
+          if (!tobj_valid) {
+            write_to_output(d, "Object trigger/variable command not saved since no object was loaded first.\r\n");
+            continue;
+          }
+        }
+        break;
       /* Pass cases. */
       case 'M':
         mobloaded = TRUE;
+        tmob_valid = TRUE;
+        tobj_valid = FALSE;
+        num_del = 0;
         break;
       case 'O':
         objloaded = TRUE;
+        tmob_valid = FALSE;
+        tobj_valid = TRUE;
+        num_del = 0;
         break;
       case '*':
         /* Editor-created placeholders (tagged with orig_cmd by
@@ -354,34 +405,51 @@ static void zedit_save_internally(struct descriptor_data *d)
          * zone_table: reset_zone() sets last_cmd = 0 on '*', which would skip
          * every subsequent if_flag command until reboot.  Existing untagged
          * '*' entries (e.g. boot-disabled commands) are preserved, matching
-         * master.
+         * master; in reset_zone(), '*' clears last_cmd but leaves tmob/tobj
+         * intact for unconditional T/V commands.
          *
-         * Removing G/E/P/O does not remove an earlier mob or named container
-         * (any P whose container arg3 was deleted is already disabled by
-         * oedit_renumber_open_editors()), so surviving siblings keep their
-         * loader state.  Removing M clears mobloaded so orphaned G/E cannot
-         * latch onto an earlier mob. */
+         * Do NOT push a disabled row's arg1 into del_containers: if the row
+         * was disabled by object deletion, its arg1 is a stale pre-shift rnum
+         * that could collide with a surviving container that shifted into that
+         * slot. */
         if (!MYCMD.orig_cmd) {
           mobloaded = objloaded = FALSE;
+          num_del = 0;
           break;
         }
         if (MYCMD.orig_cmd == 'G' || MYCMD.orig_cmd == 'E' ||
-            MYCMD.orig_cmd == 'P' || MYCMD.orig_cmd == 'O')
-          ;
-        else if (MYCMD.orig_cmd == 'M')
+            MYCMD.orig_cmd == 'P' || MYCMD.orig_cmd == 'O') {
+          tmob_valid = FALSE;
+          tobj_valid = FALSE;
+        } else if (MYCMD.orig_cmd == 'M') {
           mobloaded = FALSE;
-        else
+          tmob_valid = FALSE;
+          tobj_valid = FALSE;
+          num_del = 0;
+        } else if (MYCMD.orig_cmd == 'T' || MYCMD.orig_cmd == 'V') {
+          /* Removing a T/V leaves the preceding active mob/object intact. */
+        } else {
           mobloaded = objloaded = FALSE;
+          tmob_valid = tobj_valid = FALSE;
+          num_del = 0;
+        }
         continue;
       default:
         mobloaded = objloaded = FALSE;
+        tmob_valid = tobj_valid = FALSE;
+        num_del = 0;
         break;
     }
     /* The insert position must count only the commands actually written:
-     * a skipped 'G'/'E'/'P' or '*' above leaves subcmd running ahead of the
-     * list, and add_cmd_to_list() silently discards anything past the end. */
-    add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &MYCMD, pos++);
+     * a skipped command above leaves subcmd running ahead of the list,
+     * and add_cmd_to_list() silently discards anything past the end. */
+    {
+      struct reset_com saved = MYCMD;
+      saved.orig_cmd = '\0';
+      add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &saved, pos++);
+    }
   }
+  free(del_containers);
 
   /* Finally, if zone headers have been changed, copy over */
   if (OLC_ZONE(d)->number) {
@@ -994,6 +1062,10 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       } else {
         OLC_CMD(d).command = cmd;
         OLC_CMD(d).orig_cmd = '\0';
+        free(OLC_CMD(d).sarg1);
+        OLC_CMD(d).sarg1 = NULL;
+        free(OLC_CMD(d).sarg2);
+        OLC_CMD(d).sarg2 = NULL;
         if (OLC_VAL(d)) {	/* If there was a previous command. */
           if (OLC_CMD(d).command == 'T' || OLC_CMD(d).command == 'V') {
             OLC_CMD(d).if_flag = 1;
@@ -1113,10 +1185,10 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       break;
     case 'D':
       pos = atoi(arg);
-      /* Count directions.  reset_zone() refuses anything >= DIR_COUNT, so
-       * accepting DIR_COUNT itself only buys the builder a command that is
-       * disabled at the next reset -- and with the diagonals configured on,
-       * an index one past dir_option[] and past the end of dirs[]. */
+      /* Only offer active directions.  reset_zone() keeps existing diagonal D
+       * commands while diagonals are off, but new ones shouldn't target an
+       * inactive exit -- and with diagonals on, DIR_COUNT itself is one past
+       * dir_option[] and past the end of dirs[]. */
       if (pos < 0 || pos >= DIR_COUNT)
 	write_to_output(d, "Try again : ");
       else {
@@ -1192,6 +1264,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 /*-------------------------------------------------------------------*/
   case ZEDIT_SARG1:
     if (strlen(arg)) {
+      free(OLC_CMD(d).sarg1);
       OLC_CMD(d).sarg1 = strdup(arg);
       OLC_MODE(d) = ZEDIT_SARG2;
       write_to_output(d, "Enter the global value : ");
@@ -1202,6 +1275,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
 /*-------------------------------------------------------------------*/
   case ZEDIT_SARG2:
     if (strlen(arg)) {
+      free(OLC_CMD(d).sarg2);
       OLC_CMD(d).sarg2 = strdup(arg);
       zedit_disp_menu(d);
     } else

@@ -12,6 +12,7 @@
 #include "genobj.h"
 #include "genwld.h"
 #include "dg_olc.h"
+#include "../src/genolc.c"
 #if defined(CIRCLE_WINDOWS) || defined(_WIN32)
 #include <direct.h>
 #include <windows.h>
@@ -30,7 +31,7 @@
 static struct zone_data zone;
 struct zone_data *zone_table = &zone;
 zone_rnum top_of_zone_table = 0;
-static struct room_data rooms[2];
+static struct room_data rooms[3];
 struct room_data *world = rooms;
 static struct obj_data objects[2];
 struct obj_data *obj_proto = objects;
@@ -39,11 +40,18 @@ static struct char_data mobiles[2];
 struct char_data *mob_proto = mobiles;
 static struct index_data object_index[2], mobile_index[2];
 struct index_data *obj_index = object_index, *mob_index = mobile_index;
+struct index_data **trig_index = NULL;
 struct config_data config_info;
 
-room_rnum real_room(room_vnum vnum) { return vnum >= 3000 && vnum <= 3001 ? vnum - 3000 : NOWHERE; }
+room_rnum real_room(room_vnum vnum)
+{
+    if (vnum >= 3000 && vnum <= 3001) return vnum - 3000;
+    if (vnum == 4000) return 2;
+    return NOWHERE;
+}
 obj_rnum real_object(obj_vnum vnum) { return vnum >= 3000 && vnum <= 3001 ? vnum - 3000 : NOTHING; }
 mob_rnum real_mobile(mob_vnum vnum) { return vnum >= 3000 && vnum <= 3001 ? vnum - 3000 : NOBODY; }
+trig_rnum real_trigger(trig_vnum vnum) { (void)vnum; return NOTHING; }
 zone_rnum real_zone(zone_vnum vnum) { return vnum == 30 ? 0 : NOWHERE; }
 void basic_mud_log(const char *format, ...) { (void)format; }
 void mudlog(int type, int level, int file, const char *format, ...)
@@ -51,6 +59,7 @@ void mudlog(int type, int level, int file, const char *format, ...)
 void script_save_to_disk(FILE *fp, void *item, int type)
 { (void)fp; (void)item; (void)type; }
 char *convert_from_tabs(char *text) { return text; }
+void parse_tab(char *str) { (void)str; }
 
 static char large[MAX_STRING_LENGTH / 2 + 1];
 static char original[4096], result[4096];
@@ -99,6 +108,9 @@ void tearDown(void)
         remove(paths[i]);
         remove(scratch[i]);
     }
+    remove("world/export/30.wld");
+    remove("world/export/30.zon");
+    remove("world/export/30.info");
 }
 
 static void read_file(const char *path, char *buffer, size_t capacity)
@@ -169,6 +181,115 @@ static void test_mobiles_oversize(void) { exercise_save(2, 0); }
 static void test_rooms_debug_scratch(void) { exercise_save(0, 1); }
 static void test_objects_debug_scratch(void) { exercise_save(1, 1); }
 static void test_mobiles_debug_scratch(void) { exercise_save(2, 1); }
+
+static void test_save_rooms_preserves_diagonal_exits_when_diagonals_disabled(void)
+{
+    struct room_direction_data ne_exit, sw_exit;
+
+    memset(&ne_exit, 0, sizeof(ne_exit));
+    ne_exit.general_description = "A diagonal path.\r\n";
+    ne_exit.keyword = "gate";
+    ne_exit.exit_info = EX_ISDOOR;
+    ne_exit.key = 3005;
+    ne_exit.to_room = 1;
+    rooms[0].dir_option[NORTHEAST] = &ne_exit;
+
+    memset(&sw_exit, 0, sizeof(sw_exit));
+    sw_exit.general_description = "A hidden passage.\r\n";
+    sw_exit.keyword = "arch";
+    sw_exit.exit_info = 0;
+    sw_exit.key = NOTHING;
+    sw_exit.to_room = 1;
+    rooms[0].dir_option[SOUTHWEST] = &sw_exit;
+
+    /* Save once with diagonals enabled, then again with diagonals disabled. */
+    CONFIG_DIAGONAL_DIRS = YES;
+    TEST_ASSERT_TRUE(save_rooms(0));
+    read_file(paths[0], original, sizeof(original));
+
+    CONFIG_DIAGONAL_DIRS = NO;
+    TEST_ASSERT_TRUE(save_rooms(0));
+    read_file(paths[0], result, sizeof(result));
+    TEST_ASSERT_EQUAL_STRING(original, result);
+
+    /* Normalize text-mode CRLF on Windows before matching multi-line blocks. */
+    strip_cr(result);
+    TEST_ASSERT_NOT_NULL(strstr(result, "D7\nA diagonal path.\n~\ngate~\n1 3005 3001\n"));
+    TEST_ASSERT_NOT_NULL(strstr(result, "D9\nA hidden passage.\n~\narch~\n0 -1 3001\n"));
+
+    rooms[0].dir_option[NORTHEAST] = NULL;
+    rooms[0].dir_option[SOUTHWEST] = NULL;
+}
+
+static void test_export_zone_preserves_diagonal_door_and_reset_when_diagonals_disabled(void)
+{
+    struct room_direction_data ne_exit, sw_exit;
+    struct reset_com cmds[2];
+    struct export_fmt fmt;
+
+    zone.name = "Test Zone";
+    zone.builders = "Tester";
+    zone.lifespan = 30;
+    zone.reset_mode = 2;
+    memset(cmds, 0, sizeof(cmds));
+    cmds[0].command = 'D';
+    cmds[0].arg1 = 0;
+    cmds[0].arg2 = NORTHEAST;
+    cmds[0].arg3 = 2;
+    cmds[1].command = 'S';
+    zone.cmd = cmds;
+
+    rooms[2].number = 4000;
+    rooms[2].zone = 1;
+    rooms[2].name = "Foreign";
+    rooms[2].description = "Elsewhere.\n";
+
+    memset(&ne_exit, 0, sizeof(ne_exit));
+    ne_exit.general_description = "A diagonal path.\r\n";
+    ne_exit.keyword = "gate";
+    ne_exit.exit_info = EX_ISDOOR;
+    ne_exit.key = 3001;
+    ne_exit.to_room = 1;
+    rooms[0].dir_option[NORTHEAST] = &ne_exit;
+
+    memset(&sw_exit, 0, sizeof(sw_exit));
+    sw_exit.general_description = "A foreign tunnel.\r\n";
+    sw_exit.keyword = "portal";
+    sw_exit.exit_info = EX_ISDOOR;
+    sw_exit.key = 4005;
+    sw_exit.to_room = 2;
+    rooms[0].dir_option[SOUTHWEST] = &sw_exit;
+
+    fmt.bot = zone.bot;
+    fmt.top = zone.top;
+    fmt.target = 30;
+    fmt.stem = "30";
+    fmt.as_zip = 0;
+
+    CONFIG_DIAGONAL_DIRS = NO;
+    zz_reset();
+    TEST_ASSERT_TRUE(export_save_zone(0, &fmt));
+    TEST_ASSERT_TRUE(export_save_rooms(0, &fmt));
+    TEST_ASSERT_TRUE(export_info_file(0, &fmt));
+
+    read_file("world/export/30.zon", result, sizeof(result));
+    strip_cr(result);
+    TEST_ASSERT_NOT_NULL(strstr(result, "D 0 3000 7 2"));
+
+    read_file("world/export/30.wld", result, sizeof(result));
+    strip_cr(result);
+    TEST_ASSERT_NOT_NULL(strstr(result, "D7\nA diagonal path.\n~\ngate~\n1 3001 3001\n"));
+    TEST_ASSERT_NOT_NULL(strstr(result, "D9\nA foreign tunnel.\n~\nportal~\n1 ZZ05 ZZ00\n"));
+
+    read_file("world/export/30.info", result, sizeof(result));
+    strip_cr(result);
+    TEST_ASSERT_NOT_NULL(strstr(result, "Room 3000 : Exit to the southwest"));
+    TEST_ASSERT_NOT_NULL(strstr(result, "Room 3000 : southwest door, key was object 4005"));
+
+    rooms[0].dir_option[NORTHEAST] = NULL;
+    rooms[0].dir_option[SOUTHWEST] = NULL;
+    zone.cmd = NULL;
+}
 
 static void test_failed_install_preserves_existing_dest(void)
 {
@@ -254,7 +375,7 @@ int main(void)
 #endif
     if (test_chdir(temp) || test_mkdir("world") ||
         test_mkdir("world/wld") || test_mkdir("world/obj") ||
-        test_mkdir("world/mob")) return 1;
+        test_mkdir("world/mob") || test_mkdir("world/export")) return 1;
     UNITY_BEGIN();
     RUN_TEST(test_rooms_oversize);
     RUN_TEST(test_objects_oversize);
@@ -262,12 +383,15 @@ int main(void)
     RUN_TEST(test_rooms_debug_scratch);
     RUN_TEST(test_objects_debug_scratch);
     RUN_TEST(test_mobiles_debug_scratch);
+    RUN_TEST(test_save_rooms_preserves_diagonal_exits_when_diagonals_disabled);
+    RUN_TEST(test_export_zone_preserves_diagonal_door_and_reset_when_diagonals_disabled);
     RUN_TEST(test_failed_install_preserves_existing_dest);
     RUN_TEST(test_sprintascii_writes_the_last_flag);
     status = UNITY_END();
     test_rmdir("world/wld");
     test_rmdir("world/obj");
     test_rmdir("world/mob");
+    test_rmdir("world/export");
     test_rmdir("world");
     if (test_chdir(cwd) || test_rmdir(temp)) return 1;
     return status;
