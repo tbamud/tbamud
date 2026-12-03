@@ -2527,6 +2527,56 @@ static void test_zedit_save_respects_positive_load_cap_for_r_and_conditional_dep
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
 }
 
+/* 42. Unconditional T/V with no active target leave last_cmd == 0 so conditional R is skipped */
+static void test_zedit_save_preserves_last_cmd_across_targetless_tv(void)
+{
+  struct descriptor_data *dz1 = make_builder("TargetlessTZedit");
+  struct descriptor_data *dz2 = make_builder("TargetlessVZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mGuard = real_mobile(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds1[7];
+  struct reset_com cmds2[7];
+
+  /* O(chest,1) -> M(guard) -> O(chest,1)[capped] -> T(OBJ) -> R(chest,if=1) -> O(key,2) -> P(key->chest) */
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'O'; cmds1[0].arg1 = oChest; cmds1[0].arg2 = 1; cmds1[0].arg3 = r3000;
+  cmds1[1].command = 'M'; cmds1[1].arg1 = mGuard; cmds1[1].arg2 = 1; cmds1[1].arg3 = r3000;
+  cmds1[2].command = 'O'; cmds1[2].arg1 = oChest; cmds1[2].arg2 = 1; cmds1[2].arg3 = r3000;
+  cmds1[3].command = 'T'; cmds1[3].if_flag = 0;   cmds1[3].arg1 = OBJ_TRIGGER; cmds1[3].arg2 = 0; cmds1[3].arg3 = r3000;
+  cmds1[4].command = 'R'; cmds1[4].if_flag = 1;   cmds1[4].arg1 = r3000; cmds1[4].arg2 = oChest;
+  cmds1[5].command = 'O'; cmds1[5].arg1 = oKey;   cmds1[5].arg2 = 2; cmds1[5].arg3 = r3000;
+  cmds1[6].command = 'P'; cmds1[6].if_flag = 0;   cmds1[6].arg1 = oKey; cmds1[6].arg2 = 2; cmds1[6].arg3 = oChest;
+
+  open_zedit(dz1, 3000, cmds1, 7);
+  OLC_ZONE(dz1)->age = 1;
+  feed_zedit(dz1, "q");
+  feed_zedit(dz1, "y");
+  TEST_ASSERT_NULL(dz1->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[6].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[6].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[7].command);
+
+  /* Same sequence with V(OBJ_TRIGGER) instead of T(OBJ_TRIGGER). */
+  memcpy(cmds2, cmds1, sizeof(cmds2));
+  cmds2[3].command = 'V';
+  cmds2[3].sarg1 = "flag";
+  cmds2[3].sarg2 = "1";
+
+  open_zedit(dz2, 3000, cmds2, 7);
+  OLC_ZONE(dz2)->age = 1;
+  feed_zedit(dz2, "q");
+  feed_zedit(dz2, "y");
+  TEST_ASSERT_NULL(dz2->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('V', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[6].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[6].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[7].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2571,5 +2621,6 @@ int main(void)
   RUN_TEST(test_zedit_save_drops_p_for_removed_target_even_after_unrelated_o);
   RUN_TEST(test_zedit_save_r_removes_oldest_floor_container_while_p_targets_newest);
   RUN_TEST(test_zedit_save_respects_positive_load_cap_for_r_and_conditional_dependents);
+  RUN_TEST(test_zedit_save_preserves_last_cmd_across_targetless_tv);
   return UNITY_END();
 }

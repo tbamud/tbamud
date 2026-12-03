@@ -341,7 +341,7 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
   int *mobs;
   int i, j, k, num_objs = 0, num_mobs = 0;
   int last_cmd = 0;
-  bool has_mob = FALSE, removed = FALSE;
+  bool has_mob = FALSE, tmob = FALSE, tobj = FALSE, removed = FALSE;
 
   if (obj_rnum == NOTHING || count <= 0)
     return ZEDIT_OBJ_NONE;
@@ -367,10 +367,12 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
         if (live_mobs < cmds[i].arg2) {
           mobs[num_mobs++] = cmds[i].arg1;
           has_mob = TRUE;
+          tmob = TRUE;
           last_cmd = 1;
         } else {
           last_cmd = 0;
         }
+        tobj = FALSE;
       }
       break;
     case 'O':
@@ -380,27 +382,46 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
         objs[num_objs].on_floor = TRUE;
         objs[num_objs].alive = TRUE;
         num_objs++;
+        tobj = TRUE;
         last_cmd = 1;
       } else {
         last_cmd = 0;
       }
+      tmob = FALSE;
       break;
     case 'G':
-    case 'E':
-      if (!has_mob) {
-        last_cmd = 0;
+      if (!has_mob)
         break;
-      }
       if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
         objs[num_objs].rnum = cmds[i].arg1;
         objs[num_objs].parent = -1;
         objs[num_objs].on_floor = FALSE;
         objs[num_objs].alive = TRUE;
         num_objs++;
+        tobj = TRUE;
         last_cmd = 1;
       } else {
         last_cmd = 0;
       }
+      tmob = FALSE;
+      break;
+    case 'E':
+      if (!has_mob)
+        break;
+      if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
+        if (cmds[i].arg3 >= 0 && cmds[i].arg3 < NUM_WEARS) {
+          objs[num_objs].rnum = cmds[i].arg1;
+          objs[num_objs].parent = -1;
+          objs[num_objs].on_floor = FALSE;
+          objs[num_objs].alive = TRUE;
+          num_objs++;
+          tobj = TRUE;
+          last_cmd = 1;
+        }
+      } else {
+        last_cmd = 0;
+      }
+      tmob = FALSE;
       break;
     case 'P':
       if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
@@ -418,10 +439,12 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
         objs[num_objs].on_floor = FALSE;
         objs[num_objs].alive = TRUE;
         num_objs++;
+        tobj = TRUE;
         last_cmd = 1;
       } else {
         last_cmd = 0;
       }
+      tmob = FALSE;
       break;
     case 'R':
       /* obj_to_room() appends to world[room].contents, so R removes the
@@ -437,12 +460,30 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
           break;
         }
       }
+      tmob = FALSE;
+      tobj = FALSE;
       last_cmd = 1;
       break;
     case 'D':
+      tmob = FALSE;
+      tobj = FALSE;
+      last_cmd = 1;
+      break;
     case 'T':
     case 'V':
-      last_cmd = 1;
+      /* Match reset_zone(): T/V only set last_cmd = 1 when their target exists
+       * (tmob/tobj for mob/obj triggers, or a valid room for WLD_TRIGGER);
+       * otherwise last_cmd is left unchanged. */
+      if (cmds[i].arg1 == MOB_TRIGGER) {
+        if (tmob)
+          last_cmd = 1;
+      } else if (cmds[i].arg1 == OBJ_TRIGGER) {
+        if (tobj)
+          last_cmd = 1;
+      } else if (cmds[i].arg1 == WLD_TRIGGER) {
+        if (cmds[i].arg3 != NOWHERE && cmds[i].arg3 <= top_of_world)
+          last_cmd = 1;
+      }
       break;
     default:
       break;
