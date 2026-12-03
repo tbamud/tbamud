@@ -580,6 +580,9 @@ __attribute__((weak))
 void extract_script(void *thing, int type) { (void)thing; (void)type; }
 
 __attribute__((weak))
+void clear_script_waits(struct script_data *sc) { (void)sc; }
+
+__attribute__((weak))
 void extract_script_mem(struct script_memory *sc) { (void)sc; }
 
 __attribute__((weak))

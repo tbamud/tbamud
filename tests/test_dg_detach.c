@@ -1872,6 +1872,10 @@ static void test_self_purged_npc_skips_sibling_triggers_and_memory_commands(void
   TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
   TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
 
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(0, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
   /* Sibling speech trigger skipped on dead NPC. */
   extract_script(&test_mob, MOB_TRIGGER);
   REMOVE_BIT_AR(MOB_FLAGS(&test_mob), MOB_NOTDEADYET);
@@ -1970,7 +1974,7 @@ static void test_all_other_mob_triggers_skip_dead_characters(void)
   int r_entry = register_trig_proto(1013, "DeadEntry", MOB_TRIGGER, MTRIG_ENTRY, 100, NULL, lines_ret0, 1);
   int r_fight = register_trig_proto(1014, "DeadFight", MOB_TRIGGER, MTRIG_FIGHT, 100, NULL, lines_say, 1);
   int r_hitp = register_trig_proto(1015, "DeadHitP", MOB_TRIGGER, MTRIG_HITPRCNT, 100, NULL, lines_say, 1);
-  int r_recv = register_trig_proto(1016, "DeadRecv", MOB_TRIGGER, MTRIG_RECEIVE, 100, NULL, lines_ret0, 1);
+  int r_recv = register_trig_proto(1016, "DeadRecv", MOB_TRIGGER, MTRIG_RECEIVE, 100, NULL, lines_say, 1);
   int r_death = register_trig_proto(1017, "DeadDeath", MOB_TRIGGER, MTRIG_DEATH, 100, NULL, lines_ret0, 1);
   int r_load = register_trig_proto(1018, "DeadLoad", MOB_TRIGGER, MTRIG_LOAD, 100, NULL, lines_say, 1);
   int r_cast = register_trig_proto(1019, "DeadCast", MOB_TRIGGER, MTRIG_CAST, 100, NULL, lines_ret0, 1);
@@ -2013,7 +2017,7 @@ static void test_all_other_mob_triggers_skip_dead_characters(void)
   fight_mtrigger(&test_mob);
   hitprcnt_mtrigger(&test_mob);
   FIGHTING(&test_mob) = NULL;
-  TEST_ASSERT_EQUAL_INT(1, receive_mtrigger(&test_mob, &test_actor, &test_obj));
+  TEST_ASSERT_EQUAL_INT(0, receive_mtrigger(&test_mob, &test_actor, &test_obj));
   TEST_ASSERT_EQUAL_INT(1, death_mtrigger(&test_mob, &test_actor));
   load_mtrigger(&test_mob);
   TEST_ASSERT_EQUAL_INT(1, cast_mtrigger(&test_actor, &test_mob, 1));
@@ -2080,6 +2084,65 @@ static void test_wait_event_skips_dead_npc_and_resets_dead_player(void)
   REMOVE_BIT_AR(PLR_FLAGS(&test_actor), PLR_NOTDEADYET);
   TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
   TEST_ASSERT_NOT_NULL(GET_TRIG_WAIT(t));
+
+  /* Case 3: Wait outlives the extraction pulse; extract_char_final() cancels it
+   * via clear_script_waits() so it neither leaks/sticks at the menu nor resumes
+   * stale state if the player re-enters before expiry. */
+  clear_script_waits(SCRIPT(&test_actor));
+  TEST_ASSERT_NULL(GET_TRIG_WAIT(t));
+  TEST_ASSERT_NULL(GET_TRIG_VARS(t));
+  TEST_ASSERT_EQUAL_INT(0, GET_TRIG_DEPTH(t));
+
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(1, command_mtrigger(&test_actor, cmd_buf, arg_buf));
+  TEST_ASSERT_NOT_NULL(GET_TRIG_WAIT(t));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+}
+
+/* In a multi-item give, if the first item's receive trigger purges the
+ * recipient, subsequent receive_mtrigger() calls must return 0 (rejecting the
+ * transfer in perform_give()) without running sibling triggers. */
+static void test_receive_mtrigger_rejects_second_item_after_self_purge(void)
+{
+  static const char *const lines_purge[] = {
+    "simulate_mpurge_self"
+  };
+  static const char *const lines_sibling[] = {
+    "say sibling_should_not_run"
+  };
+  int r_recv1 = register_trig_proto(1025, "RecvPurge", MOB_TRIGGER,
+                                    MTRIG_RECEIVE, 100, NULL, lines_purge, 1);
+  int r_recv2 = register_trig_proto(1026, "RecvSibling", MOB_TRIGGER,
+                                    MTRIG_RECEIVE, 100, NULL, lines_sibling, 1);
+  struct obj_data second_obj;
+
+  memset(&second_obj, 0, sizeof(second_obj));
+  second_obj.item_number = NOTHING;
+  second_obj.in_room = NOWHERE;
+  second_obj.carried_by = &test_actor;
+  test_obj.carried_by = &test_actor;
+
+  attach_trig_to_mob(&test_mob, r_recv1);
+  attach_trig_to_mob(&test_mob, r_recv2);
+
+  /* First item triggers purge and rejects transfer. */
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(0, receive_mtrigger(&test_mob, &test_actor, &test_obj));
+  TEST_ASSERT_TRUE(DEAD(&test_mob));
+  TEST_ASSERT_EQUAL_INT(1, recorded_cmd_count);
+  TEST_ASSERT_EQUAL_STRING("simulate_mpurge_self", recorded_cmds[0]);
+
+  /* Second item must also be rejected without firing the sibling trigger. */
+  recorded_cmd_count = 0;
+  TEST_ASSERT_EQUAL_INT(0, receive_mtrigger(&test_mob, &test_actor, &second_obj));
+  TEST_ASSERT_EQUAL_INT(0, recorded_cmd_count);
+
+  /* Even with no scripts attached, a DEAD recipient rejects item transfer. */
+  extract_script(&test_mob, MOB_TRIGGER);
+  TEST_ASSERT_EQUAL_INT(0, receive_mtrigger(&test_mob, &test_actor, &second_obj));
+
+  if (second_obj.script_id)
+    remove_from_lookup_table(second_obj.script_id);
 }
 
 /* If the first room object's leave trigger purges and frees the next object in
@@ -2261,5 +2324,6 @@ int main(void)
   RUN_TEST(test_self_purged_npc_skips_sibling_triggers_and_memory_commands);
   RUN_TEST(test_all_other_mob_triggers_skip_dead_characters);
   RUN_TEST(test_wait_event_skips_dead_npc_and_resets_dead_player);
+  RUN_TEST(test_receive_mtrigger_rejects_second_item_after_self_purge);
   return UNITY_END();
 }

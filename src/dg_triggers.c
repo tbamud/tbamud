@@ -485,7 +485,10 @@ int receive_mtrigger(char_data *ch, char_data *actor, obj_data *obj)
   int ret_val;
   long object_id = obj_script_id(obj);
 
-  if (!SCRIPT_CHECK(ch, MTRIG_RECEIVE) || DEAD(ch) || AFF_FLAGGED(ch, AFF_CHARM))
+  if (DEAD(ch))
+    return 0;
+
+  if (!SCRIPT_CHECK(ch, MTRIG_RECEIVE) || AFF_FLAGGED(ch, AFF_CHARM))
     return 1;
 
   for (t = TRIGGERS(SCRIPT(ch)); t; t = t->next) {
