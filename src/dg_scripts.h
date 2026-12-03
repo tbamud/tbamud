@@ -343,10 +343,29 @@ int text_processed(char *field, char *subfield, struct trig_var_data *vd,
 void find_replacement(void *go, struct script_data *sc, trig_data *trig,
                 int type, char *var, char *field, char *subfield, char *str, size_t slen);
 
+/* Stack frames registered by script_driver_default() and trigger-list walks
+ * so extract_trigger() can defer freeing a currently executing trigger and
+ * advance saved next pointers past detached triggers. */
+struct active_trig_frame {
+  struct trig_data *trig;
+  struct active_trig_frame *next;
+};
+
+struct trig_walk_guard {
+  struct trig_data *curr;
+  struct trig_data **next_ptr;
+  struct trig_walk_guard *prev;
+};
+
 /* From dg_handler.c */
 void free_var_el(struct trig_var_data *var);
 void free_varlist(struct trig_var_data *vd);
 int remove_var(struct trig_var_data **var_list, char *name);
+void push_active_trig(struct active_trig_frame *frame, struct trig_data *trig);
+void pop_active_trig(struct active_trig_frame *frame);
+int trig_is_active(const struct trig_data *trig);
+void push_trig_walk(struct trig_walk_guard *guard, struct trig_data **next_ptr);
+void pop_trig_walk(struct trig_walk_guard *guard);
 void free_trigger(trig_data *trig);
 void extract_trigger(struct trig_data *trig);
 void extract_script_triggers(struct script_data *sc);

@@ -224,11 +224,12 @@ int delete_room(room_rnum rnum)
   }
 
   /* Change any exit going to this room to go the void. Also fix all the exits 
-   * pointing to rooms above this. */
+   * pointing to rooms above this, across all NUM_OF_DIRS slots so diagonal
+   * exits stay consistent even when diagonals are temporarily disabled. */
   i = top_of_world + 1;
   do {
     i--;
-    for (j = 0; j < DIR_COUNT; j++) {
+    for (j = 0; j < NUM_OF_DIRS; j++) {
       if (W_EXIT(i, j) == NULL)
         continue;
       else if (W_EXIT(i, j)->to_room > rnum)
@@ -420,8 +421,9 @@ int save_rooms(zone_rnum rzone)
 
   fprintf(sf, "%s", convert_from_tabs(buf2));
  
-      /* Now you write out the exits for the room. */
-      for (j = 0; j < DIR_COUNT; j++) {
+      /* Write out all NUM_OF_DIRS exits so diagonal exits are not lost on disk
+       * when diagonals are temporarily disabled via cedit. */
+      for (j = 0; j < NUM_OF_DIRS; j++) {
 	if (R_EXIT(room, j)) {
 	  int dflag;
 	  if (R_EXIT(room, j)->general_description) {

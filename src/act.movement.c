@@ -404,7 +404,7 @@ static int find_door(struct char_data *ch, const char *type, char *dir, const ch
         return (-1);
       }
     }
-    if (EXIT(ch, door)) {	/* Braces added according to indent. -gg */
+    if (door < DIR_COUNT && EXIT(ch, door)) {	/* Braces added according to indent. -gg */
       if (EXIT(ch, door)->keyword) {
         if (is_name(type, EXIT(ch, door)->keyword))
           return (door);

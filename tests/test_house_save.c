@@ -177,6 +177,32 @@ static void test_failed_install_keeps_house_dirty_and_removes_temp(void)
   TEST_ASSERT_FALSE(ROOM_FLAGGED(0, ROOM_HOUSE_CRASH));
 }
 
+static void test_hcontrol_build_rejects_disabled_diagonal_exit(void)
+{
+  static struct room_direction_data ne, sw;
+  char cmd_disabled[] = "build 3000 northeast owner";
+  char cmd_enabled[] = "build 3000 northeast owner";
+
+  memset(&ne, 0, sizeof(ne));
+  memset(&sw, 0, sizeof(sw));
+  ne.to_room = 1;
+  sw.to_room = 0;
+  rooms[0].dir_option[NORTHEAST] = &ne;
+  rooms[1].dir_option[SOUTHWEST] = &sw;
+
+  CONFIG_DIAGONAL_DIRS = NO;
+  do_hcontrol(NULL, cmd_disabled, 0, 0);
+  TEST_ASSERT_FALSE(ROOM_FLAGGED(0, ROOM_HOUSE));
+  TEST_ASSERT_TRUE(access(HCONTROL_FILE, F_OK) != 0);
+
+  CONFIG_DIAGONAL_DIRS = YES;
+  do_hcontrol(NULL, cmd_enabled, 0, 0);
+  TEST_ASSERT_TRUE(ROOM_FLAGGED(0, ROOM_HOUSE));
+  TEST_ASSERT_TRUE(access(HCONTROL_FILE, F_OK) == 0);
+
+  CONFIG_DIAGONAL_DIRS = NO;
+}
+
 int main(void)
 {
   char scratch[] = "/tmp/tbamud-house-XXXXXX";
@@ -190,6 +216,7 @@ int main(void)
   RUN_TEST(test_successful_save_replaces_file);
   RUN_TEST(test_new_house_retries_after_its_first_save_fails);
   RUN_TEST(test_failed_install_keeps_house_dirty_and_removes_temp);
+  RUN_TEST(test_hcontrol_build_rejects_disabled_diagonal_exit);
   result = UNITY_END();
   if (rmdir("house") || rmdir("etc") || chdir("/") || rmdir(scratch))
     return 1;

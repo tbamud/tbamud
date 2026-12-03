@@ -13,6 +13,37 @@
 extern bitvector_t autowiz_asciiflag_conv(char *flag);
 extern int autowiz_render_index(const char *index_contents, char *out, size_t out_size);
 
+void parse_at(char *str)
+{
+  (void)str;
+}
+
+int get_line(FILE *fl, char *buf, size_t bufsize)
+{
+  int lines = 0;
+  size_t sl = 0;
+
+  if (bufsize < 2)
+    return 0;
+
+  do {
+    if (!fgets(buf, bufsize, fl))
+      return 0;
+    lines++;
+    sl = strlen(buf);
+    if (sl > 0 && buf[sl - 1] != '\n') {
+      int c;
+      while ((c = getc(fl)) != EOF && c != '\n')
+        ;
+    }
+  } while (*buf == '*' || *buf == '\n' || *buf == '\r');
+
+  while (sl > 0 && (buf[sl - 1] == '\n' || buf[sl - 1] == '\r'))
+    buf[--sl] = '\0';
+
+  return lines;
+}
+
 #ifdef UNITY_SUPPORT_64
 #define TEST_ASSERT_FLAGS(expected, actual) TEST_ASSERT_EQUAL_HEX64((expected), (actual))
 #else
@@ -28,6 +59,21 @@ void basic_mud_log(const char *format, ...)
 {
   va_list args;
 
+  if (log_count < LOG_LINES) {
+    va_start(args, format);
+    vsnprintf(logged[log_count], sizeof(logged[0]), format, args);
+    va_end(args);
+  }
+  log_count++;
+}
+
+void mudlog(int type, int level, int file, const char *format, ...)
+{
+  va_list args;
+
+  (void)type;
+  (void)level;
+  (void)file;
   if (log_count < LOG_LINES) {
     va_start(args, format);
     vsnprintf(logged[log_count], sizeof(logged[0]), format, args);
@@ -259,6 +305,96 @@ void test_autowiz_matches_db_flag_reader_and_keeps_wizard_with_G_flag(void)
   TEST_ASSERT_NULL(strstr(wizlist, "Hidden"));
 }
 
+/* Loading a world with CONFIG_DIAGONAL_DIRS disabled must still retain
+ * diagonal exits in memory so saving the zone later does not strip D6-D9
+ * blocks from disk. */
+void test_setup_dir_retains_diagonal_exit_when_diagonals_disabled(void)
+{
+  struct room_data rooms[1];
+  FILE *fp;
+
+  memset(rooms, 0, sizeof(rooms));
+  rooms[0].number = 3000;
+  world = rooms;
+  top_of_world = 0;
+  CONFIG_DIAGONAL_DIRS = NO;
+
+  fp = tmpfile();
+  TEST_ASSERT_NOT_NULL(fp);
+  fputs("A diagonal path.\n~\ngate~\n1 3005 3001\n", fp);
+  rewind(fp);
+
+  setup_dir(fp, 0, NORTHEAST);
+  fclose(fp);
+
+  TEST_ASSERT_NOT_NULL(world[0].dir_option[NORTHEAST]);
+  TEST_ASSERT_EQUAL_INT(1, logged_with("Diagonal direction disabled"));
+  TEST_ASSERT_EQUAL_STRING("A diagonal path.\r\n", world[0].dir_option[NORTHEAST]->general_description);
+  TEST_ASSERT_EQUAL_STRING("gate", world[0].dir_option[NORTHEAST]->keyword);
+  TEST_ASSERT_EQUAL_INT(EX_ISDOOR, world[0].dir_option[NORTHEAST]->exit_info);
+  TEST_ASSERT_EQUAL_UINT16(3005, world[0].dir_option[NORTHEAST]->key);
+  TEST_ASSERT_EQUAL_UINT16(3001, world[0].dir_option[NORTHEAST]->to_room);
+
+  free(world[0].dir_option[NORTHEAST]->general_description);
+  free(world[0].dir_option[NORTHEAST]->keyword);
+  free(world[0].dir_option[NORTHEAST]);
+  world[0].dir_option[NORTHEAST] = NULL;
+  world = NULL;
+  top_of_world = 0;
+}
+
+/* On a boot with diagonals disabled, reset_zone_door() must validate against
+ * NUM_OF_DIRS so lock resets on retained diagonal doors still apply and stay
+ * 'D' (rather than turning into '*' and being dropped by save_zone()). */
+void test_reset_zone_door_preserves_and_locks_disabled_diagonal_door(void)
+{
+  struct zone_data zone;
+  struct reset_com cmds[4];
+  struct room_data rooms[1];
+  struct room_direction_data ne_exit;
+
+  memset(&zone, 0, sizeof(zone));
+  memset(cmds, 0, sizeof(cmds));
+  memset(rooms, 0, sizeof(rooms));
+  memset(&ne_exit, 0, sizeof(ne_exit));
+
+  zone.number = 30;
+  zone.cmd = cmds;
+  rooms[0].number = 3000;
+  ne_exit.exit_info = EX_ISDOOR;
+  rooms[0].dir_option[NORTHEAST] = &ne_exit;
+
+  /* Valid D7 lock reset, missing D6 door, out-of-range dir, sentinel. */
+  cmds[0].command = 'D'; cmds[0].arg1 = 0; cmds[0].arg2 = NORTHEAST; cmds[0].arg3 = 2; cmds[0].line = 1;
+  cmds[1].command = 'D'; cmds[1].arg1 = 0; cmds[1].arg2 = NORTHWEST; cmds[1].arg3 = 2; cmds[1].line = 2;
+  cmds[2].command = 'D'; cmds[2].arg1 = 0; cmds[2].arg2 = NUM_OF_DIRS; cmds[2].arg3 = 2; cmds[2].line = 3;
+  cmds[3].command = 'S';
+
+  zone_table = &zone;
+  top_of_zone_table = 0;
+  world = rooms;
+  top_of_world = 0;
+  CONFIG_DIAGONAL_DIRS = NO;
+
+  reset_zone_door(0, 0);
+  TEST_ASSERT_EQUAL_CHAR('D', cmds[0].command);
+  TEST_ASSERT_TRUE(IS_SET(ne_exit.exit_info, EX_CLOSED));
+  TEST_ASSERT_TRUE(IS_SET(ne_exit.exit_info, EX_LOCKED));
+  TEST_ASSERT_EQUAL_INT(0, log_count);
+
+  /* Missing doors and out-of-range directions are still disabled to '*'. */
+  reset_zone_door(0, 1);
+  TEST_ASSERT_EQUAL_CHAR('*', cmds[1].command);
+  reset_zone_door(0, 2);
+  TEST_ASSERT_EQUAL_CHAR('*', cmds[2].command);
+  TEST_ASSERT_EQUAL_INT(2, logged_with("door does not exist"));
+
+  world = NULL;
+  top_of_world = 0;
+  zone_table = NULL;
+  top_of_zone_table = 0;
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -275,5 +411,7 @@ int main(void)
   RUN_TEST(test_check_bitvector_names_handles_zero_known_bits);
   RUN_TEST(test_check_bitvector_names_validates_second_word_against_absolute_bits);
   RUN_TEST(test_autowiz_matches_db_flag_reader_and_keeps_wizard_with_G_flag);
+  RUN_TEST(test_setup_dir_retains_diagonal_exit_when_diagonals_disabled);
+  RUN_TEST(test_reset_zone_door_preserves_and_locks_disabled_diagonal_door);
   return UNITY_END();
 }

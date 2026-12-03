@@ -472,6 +472,7 @@ void sedit_parse(struct descriptor_data *d, char *arg);
 ACMD(do_oasis_sedit);
 
 /* public functions from zedit.c */
+void zedit_setup(struct descriptor_data *d, int room_num);
 void zedit_parse(struct descriptor_data *d, char *arg);
 ACMD(do_oasis_zedit);
 
