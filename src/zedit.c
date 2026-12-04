@@ -304,6 +304,317 @@ static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum 
                               "written; see the syslog.\r\n");
 }
 
+enum zedit_replay_state {
+  ZEDIT_STATE_NO = 0,
+  ZEDIT_STATE_YES,
+  ZEDIT_STATE_MAYBE
+};
+
+struct zedit_loaded_obj {
+  int rnum;
+  int parent;
+  bool on_floor;
+  bool alive;
+  bool uncertain;
+};
+
+struct zedit_loaded_mob {
+  int rnum;
+  bool uncertain;
+};
+
+static enum zedit_replay_state
+zedit_state_set(enum zedit_replay_state cur, enum zedit_replay_state val)
+{
+  if (cur == ZEDIT_STATE_YES || val == ZEDIT_STATE_YES)
+    return ZEDIT_STATE_YES;
+  return (cur == ZEDIT_STATE_MAYBE || val == ZEDIT_STATE_MAYBE)
+           ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_NO;
+}
+
+static enum zedit_replay_state
+zedit_state_clear(enum zedit_replay_state cur, bool maybe_cond)
+{
+  if (!maybe_cond || cur == ZEDIT_STATE_NO)
+    return ZEDIT_STATE_NO;
+  return ZEDIT_STATE_MAYBE;
+}
+
+static void zedit_count_live_objs(const struct zedit_loaded_obj *objs,
+                                  int num_objs, int rnum,
+                                  int *min_live, int *max_live)
+{
+  int i;
+
+  *min_live = 0;
+  *max_live = 0;
+  for (i = 0; i < num_objs; i++) {
+    if (objs[i].alive && objs[i].rnum == rnum) {
+      (*max_live)++;
+      if (!objs[i].uncertain)
+        (*min_live)++;
+    }
+  }
+}
+
+static void zedit_record_obj(struct zedit_loaded_obj *objs, int *num_objs,
+                             int rnum, int parent, bool on_floor,
+                             bool uncertain)
+{
+  objs[*num_objs].rnum = rnum;
+  objs[*num_objs].parent = parent;
+  objs[*num_objs].on_floor = on_floor;
+  objs[*num_objs].alive = TRUE;
+  objs[*num_objs].uncertain = uncertain;
+  (*num_objs)++;
+}
+
+/* Inspect the first count saved commands in cmds (which hold exactly this
+ * room's already-saved commands, because remove_room_zone_commands() strips
+ * the room first and zedit_save_internally() re-inserts at pos++ from 0)
+ * and report whether obj_rnum is currently loaded in this room.
+ *
+ * This replay models a cold-boot (empty-world) pass of this room's commands:
+ * it only adds preservation on top of zedit_save_internally()'s objloaded
+ * rule and never vetoes a P that objloaded already accepts (since
+ * get_obj_num() searches the entire world and containers may exist in other
+ * rooms).  When a preceding P targets a container not definitely loaded in
+ * this room, uncertainty propagates through last_cmd, has_mob, tmob, tobj,
+ * and dependent loads so a conditional R gated on indeterminate state never
+ * conclusively removes a floor container. */
+static bool
+zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
+{
+  struct zedit_loaded_obj *objs;
+  struct zedit_loaded_mob *mobs;
+  int i, j, k, num_objs = 0, num_mobs = 0;
+  enum zedit_replay_state last_cmd = ZEDIT_STATE_NO;
+  enum zedit_replay_state has_mob = ZEDIT_STATE_NO;
+  enum zedit_replay_state tmob = ZEDIT_STATE_NO;
+  enum zedit_replay_state tobj = ZEDIT_STATE_NO;
+
+  if (obj_rnum == NOTHING || count <= 0)
+    return FALSE;
+
+  CREATE(objs, struct zedit_loaded_obj, count);
+  CREATE(mobs, struct zedit_loaded_mob, count);
+
+  for (i = 0; i < count; i++) {
+    bool maybe_cond = FALSE;
+    enum zedit_replay_state next_ok;
+
+    if (cmds[i].if_flag) {
+      if (last_cmd == ZEDIT_STATE_NO)
+        continue;
+      if (last_cmd == ZEDIT_STATE_MAYBE)
+        maybe_cond = TRUE;
+    }
+    next_ok = maybe_cond ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
+
+    switch (cmds[i].command) {
+    case '*':
+      last_cmd = ZEDIT_STATE_NO;
+      break;
+    case 'M':
+      {
+        int min_mobs = 0, max_mobs = 0;
+        for (j = 0; j < num_mobs; j++) {
+          if (mobs[j].rnum == cmds[i].arg1) {
+            max_mobs++;
+            if (!mobs[j].uncertain)
+              min_mobs++;
+          }
+        }
+        if (min_mobs < cmds[i].arg2) {
+          bool uncertain = maybe_cond || (max_mobs >= cmds[i].arg2);
+          enum zedit_replay_state res = uncertain ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
+          mobs[num_mobs].rnum = cmds[i].arg1;
+          mobs[num_mobs].uncertain = uncertain;
+          num_mobs++;
+          has_mob = zedit_state_set(has_mob, res);
+          tmob = zedit_state_set(tmob, res);
+          last_cmd = res;
+        } else {
+          last_cmd = ZEDIT_STATE_NO;
+        }
+        tobj = zedit_state_clear(tobj, maybe_cond);
+      }
+      break;
+    case 'O':
+      {
+        int min_objs, max_objs;
+        zedit_count_live_objs(objs, num_objs, cmds[i].arg1, &min_objs, &max_objs);
+        if (min_objs < cmds[i].arg2) {
+          bool uncertain = maybe_cond || (max_objs >= cmds[i].arg2);
+          enum zedit_replay_state res = uncertain ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
+          zedit_record_obj(objs, &num_objs, cmds[i].arg1, -1, TRUE, uncertain);
+          tobj = zedit_state_set(tobj, res);
+          last_cmd = res;
+        } else {
+          last_cmd = ZEDIT_STATE_NO;
+        }
+        tmob = zedit_state_clear(tmob, maybe_cond);
+      }
+      break;
+    case 'G':
+      if (has_mob == ZEDIT_STATE_NO) {
+        last_cmd = ZEDIT_STATE_NO;
+        break;
+      }
+      {
+        int min_objs, max_objs;
+        zedit_count_live_objs(objs, num_objs, cmds[i].arg1, &min_objs, &max_objs);
+        if (min_objs < cmds[i].arg2) {
+          bool uncertain = maybe_cond || (has_mob == ZEDIT_STATE_MAYBE) ||
+                           (max_objs >= cmds[i].arg2);
+          enum zedit_replay_state res = uncertain ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
+          zedit_record_obj(objs, &num_objs, cmds[i].arg1, -1, FALSE, uncertain);
+          tobj = zedit_state_set(tobj, res);
+          last_cmd = res;
+        } else {
+          last_cmd = ZEDIT_STATE_NO;
+        }
+        tmob = zedit_state_clear(tmob, maybe_cond || has_mob == ZEDIT_STATE_MAYBE);
+      }
+      break;
+    case 'E':
+      if (has_mob == ZEDIT_STATE_NO) {
+        last_cmd = ZEDIT_STATE_NO;
+        break;
+      }
+      {
+        int min_objs, max_objs;
+        zedit_count_live_objs(objs, num_objs, cmds[i].arg1, &min_objs, &max_objs);
+        if (min_objs < cmds[i].arg2) {
+          if (cmds[i].arg3 >= 0 && cmds[i].arg3 < NUM_WEARS) {
+            bool uncertain = maybe_cond || (has_mob == ZEDIT_STATE_MAYBE) ||
+                             (max_objs >= cmds[i].arg2);
+            enum zedit_replay_state res = uncertain ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
+            zedit_record_obj(objs, &num_objs, cmds[i].arg1, -1, FALSE, uncertain);
+            tobj = zedit_state_set(tobj, res);
+            last_cmd = res;
+          } else {
+            last_cmd = ZEDIT_STATE_NO;
+          }
+        } else {
+          last_cmd = ZEDIT_STATE_NO;
+        }
+        tmob = zedit_state_clear(tmob, maybe_cond || has_mob == ZEDIT_STATE_MAYBE);
+      }
+      break;
+    case 'P':
+      {
+        int min_objs, max_objs;
+        zedit_count_live_objs(objs, num_objs, cmds[i].arg1, &min_objs, &max_objs);
+        if (min_objs < cmds[i].arg2) {
+          int parent = -1;
+          bool has_definite_parent = FALSE;
+          bool parent_ambiguous = FALSE;
+          bool uncertain;
+          enum zedit_replay_state res;
+          /* read_object() prepends to object_list, so get_obj_num() finds the
+           * newest matching container.  If that newest match is uncertain,
+           * leave parent as -1 so R on an outer container cannot falsely
+           * cascade-kill an object that may land in an older definite copy. */
+          for (j = num_objs - 1; j >= 0; j--) {
+            if (objs[j].alive && objs[j].rnum == cmds[i].arg3) {
+              if (!objs[j].uncertain) {
+                if (!parent_ambiguous)
+                  parent = j;
+                has_definite_parent = TRUE;
+                break;
+              }
+              parent_ambiguous = TRUE;
+            }
+          }
+          /* If no definite container was loaded in this room, the target may
+           * exist in another room (succeeds) or be absent (ZONE_ERROR).  Keep
+           * the object recorded as uncertain so chained P commands still work
+           * while last_cmd stays ZEDIT_STATE_MAYBE.  In reset_zone(), a
+           * missing target breaks out before tmob = NULL. */
+          uncertain = maybe_cond || !has_definite_parent || (max_objs >= cmds[i].arg2);
+          res = uncertain ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
+          zedit_record_obj(objs, &num_objs, cmds[i].arg1, parent, FALSE, uncertain);
+          tobj = zedit_state_set(tobj, res);
+          last_cmd = res;
+          tmob = zedit_state_clear(tmob, maybe_cond || !has_definite_parent);
+        } else {
+          last_cmd = ZEDIT_STATE_NO;
+          tmob = zedit_state_clear(tmob, maybe_cond);
+        }
+      }
+      break;
+    case 'R':
+      /* obj_to_room() appends to world[room].contents, so R removes the
+       * oldest matching floor load in this room, and extract_obj()
+       * recursively extracts any objects nested inside it.  When R is
+       * gated on an indeterminate last_cmd (or its oldest matching floor
+       * load is itself uncertain), skip removal rather than risking a false
+       * ZEDIT_OBJ_REMOVED drop. */
+      if (!maybe_cond) {
+        for (j = 0; j < num_objs; j++) {
+          if (objs[j].alive && objs[j].on_floor && objs[j].rnum == cmds[i].arg2) {
+            if (!objs[j].uncertain) {
+              objs[j].alive = FALSE;
+              for (k = j + 1; k < num_objs; k++) {
+                if (objs[k].alive && objs[k].parent >= 0 && !objs[objs[k].parent].alive)
+                  objs[k].alive = FALSE;
+              }
+            }
+            break;
+          }
+        }
+      }
+      tmob = zedit_state_clear(tmob, maybe_cond);
+      tobj = zedit_state_clear(tobj, maybe_cond);
+      last_cmd = next_ok;
+      break;
+    case 'D':
+      tmob = zedit_state_clear(tmob, maybe_cond);
+      tobj = zedit_state_clear(tobj, maybe_cond);
+      last_cmd = next_ok;
+      break;
+    case 'T':
+    case 'V':
+      /* Match reset_zone(): T/V only set last_cmd = 1 when their target exists
+       * (tmob/tobj for mob/obj triggers, or a valid room for WLD_TRIGGER);
+       * otherwise last_cmd is left unchanged. */
+      if (cmds[i].arg1 == MOB_TRIGGER) {
+        if (tmob == ZEDIT_STATE_YES)
+          last_cmd = next_ok;
+        else if (tmob == ZEDIT_STATE_MAYBE && last_cmd == ZEDIT_STATE_NO)
+          last_cmd = ZEDIT_STATE_MAYBE;
+      } else if (cmds[i].arg1 == OBJ_TRIGGER) {
+        if (tobj == ZEDIT_STATE_YES)
+          last_cmd = next_ok;
+        else if (tobj == ZEDIT_STATE_MAYBE && last_cmd == ZEDIT_STATE_NO)
+          last_cmd = ZEDIT_STATE_MAYBE;
+      } else if (cmds[i].arg1 == WLD_TRIGGER) {
+        if (cmds[i].arg3 != NOWHERE && cmds[i].arg3 <= top_of_world)
+          last_cmd = next_ok;
+        else
+          last_cmd = ZEDIT_STATE_NO;
+      }
+      break;
+    default:
+      last_cmd = ZEDIT_STATE_NO;
+      break;
+    }
+  }
+
+  for (i = 0; i < num_objs; i++) {
+    if (objs[i].alive && objs[i].rnum == obj_rnum) {
+      free(mobs);
+      free(objs);
+      return TRUE;
+    }
+  }
+
+  free(mobs);
+  free(objs);
+  return FALSE;
+}
+
 /* Save all the information in the player's temporary buffer back into
  * the current zone table. */
 static void zedit_save_internally(struct descriptor_data *d)
@@ -356,13 +667,15 @@ static void zedit_save_internally(struct descriptor_data *d)
           tobj_valid = FALSE;
           continue;
         }
-        if (objloaded) {
+        if (objloaded ||
+            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3)) {
           tmob_valid = FALSE;
           tobj_valid = TRUE;
           num_del = 0;
           break;
         }
         write_to_output(d, "Put command not saved since another object was not loaded first.\r\n");
+        zone_rnum_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
         tmob_valid = FALSE;
         tobj_valid = FALSE;
         continue;
