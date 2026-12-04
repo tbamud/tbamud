@@ -2230,7 +2230,8 @@ static void test_redit_exit_key_validates_input_and_preserves_on_blank(void)
 /* 34. Saving zedit keeps P targeting a container supplied by a mobile's G/E */
 static void test_zedit_save_keeps_p_for_mob_carried_container(void)
 {
-  struct descriptor_data *dz = make_builder("BackpackZedit");
+  struct descriptor_data *dz1 = make_builder("BackpackZedit");
+  struct descriptor_data *dz2 = make_builder("EquippedBagZedit");
   room_rnum r3000 = real_room(3000);
   mob_rnum mOwner = real_mobile(3000);
   obj_rnum oBag = real_object(3000);
@@ -2242,15 +2243,33 @@ static void test_zedit_save_keeps_p_for_mob_carried_container(void)
   cmds[1].command = 'G'; cmds[1].if_flag = 1; cmds[1].arg1 = oBag; cmds[1].arg2 = 1;
   cmds[2].command = 'P'; cmds[2].if_flag = 1; cmds[2].arg1 = oKey; cmds[2].arg2 = 1; cmds[2].arg3 = oBag;
 
-  open_zedit(dz, 3000, cmds, 3);
-  OLC_ZONE(dz)->age = 1;
+  open_zedit(dz1, 3000, cmds, 3);
+  OLC_ZONE(dz1)->age = 1;
 
-  feed_zedit(dz, "q");
-  feed_zedit(dz, "y");
-  TEST_ASSERT_NULL(dz->olc);
+  feed_zedit(dz1, "q");
+  feed_zedit(dz1, "y");
+  TEST_ASSERT_NULL(dz1->olc);
 
   TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
   TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)oKey, zone_table[1].cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+
+  /* Same sequence with E(bag, valid wear slot) supplying the container. */
+  cmds[1].command = 'E';
+  cmds[1].arg3 = 0;
+
+  open_zedit(dz2, 3000, cmds, 3);
+  OLC_ZONE(dz2)->age = 1;
+
+  feed_zedit(dz2, "q");
+  feed_zedit(dz2, "y");
+  TEST_ASSERT_NULL(dz2->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[1].command);
   TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
   TEST_ASSERT_EQUAL_INT((int)oKey, zone_table[1].cmd[2].arg1);
   TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[2].arg3);
@@ -2643,6 +2662,85 @@ static void test_zedit_save_clears_last_cmd_on_ge_zone_errors(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
 }
 
+/* 44. Dropping P on ZEDIT_OBJ_REMOVED cascades to dependent nested P even when objloaded is TRUE */
+static void test_zedit_save_cascades_drop_from_removed_target_p_to_nested_p(void)
+{
+  struct descriptor_data *dz = make_builder("CascadeDropZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[5];
+
+  /* O(chest) -> R(chest) -> O(key)[sets objloaded] -> P(bag->chest)[dropped] -> P(key->bag, if=1)[must drop] */
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'O'; cmds[0].arg1 = oChest; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'R'; cmds[1].arg1 = r3000;  cmds[1].arg2 = oChest;
+  cmds[2].command = 'O'; cmds[2].arg1 = oKey;   cmds[2].arg2 = 2; cmds[2].arg3 = r3000;
+  cmds[3].command = 'P'; cmds[3].if_flag = 0;   cmds[3].arg1 = oBag; cmds[3].arg2 = 1; cmds[3].arg3 = oChest;
+  cmds[4].command = 'P'; cmds[4].if_flag = 1;   cmds[4].arg1 = oKey; cmds[4].arg2 = 2; cmds[4].arg3 = oBag;
+
+  open_zedit(dz, 3000, cmds, 5);
+  OLC_ZONE(dz)->age = 1;
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
+/* 45. Unresolved P (parent == -1) leaves last_cmd indeterminate for conditional R while keeping chained P */
+static void test_zedit_save_unresolved_p_leaves_conditional_r_indeterminate(void)
+{
+  struct descriptor_data *dz1 = make_builder("UnresolvedPRZedit");
+  struct descriptor_data *dz2 = make_builder("ChainedCrossRoomPZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds1[5];
+  struct reset_com cmds2[3];
+
+  /* O(chest) -> P(bag->oKey)[unresolved] -> R(chest, if=1) -> O(oKey) -> P(oKey->chest):
+   * R(if=1) is skipped at runtime if oKey is missing, so P(oKey->chest) must be kept. */
+  memset(cmds1, 0, sizeof(cmds1));
+  cmds1[0].command = 'O'; cmds1[0].arg1 = oChest; cmds1[0].arg2 = 1; cmds1[0].arg3 = r3000;
+  cmds1[1].command = 'P'; cmds1[1].if_flag = 0;   cmds1[1].arg1 = oBag; cmds1[1].arg2 = 1; cmds1[1].arg3 = oKey;
+  cmds1[2].command = 'R'; cmds1[2].if_flag = 1;   cmds1[2].arg1 = r3000; cmds1[2].arg2 = oChest;
+  cmds1[3].command = 'O'; cmds1[3].arg1 = oKey;   cmds1[3].arg2 = 2; cmds1[3].arg3 = r3000;
+  cmds1[4].command = 'P'; cmds1[4].if_flag = 0;   cmds1[4].arg1 = oKey; cmds1[4].arg2 = 2; cmds1[4].arg3 = oChest;
+
+  open_zedit(dz1, 3000, cmds1, 5);
+  OLC_ZONE(dz1)->age = 1;
+  feed_zedit(dz1, "q");
+  feed_zedit(dz1, "y");
+  TEST_ASSERT_NULL(dz1->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[4].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+
+  /* O(chest) -> P(bag->oKey)[cross-room] -> P(chest->bag, if=1): chained P still preserved. */
+  memset(cmds2, 0, sizeof(cmds2));
+  cmds2[0].command = 'O'; cmds2[0].arg1 = oChest; cmds2[0].arg2 = 1; cmds2[0].arg3 = r3000;
+  cmds2[1].command = 'P'; cmds2[1].if_flag = 0;   cmds2[1].arg1 = oBag;   cmds2[1].arg2 = 1; cmds2[1].arg3 = oKey;
+  cmds2[2].command = 'P'; cmds2[2].if_flag = 1;   cmds2[2].arg1 = oChest; cmds2[2].arg2 = 2; cmds2[2].arg3 = oBag;
+
+  open_zedit(dz2, 3000, cmds2, 3);
+  OLC_ZONE(dz2)->age = 1;
+  feed_zedit(dz2, "q");
+  feed_zedit(dz2, "y");
+  TEST_ASSERT_NULL(dz2->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)oBag, zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2689,5 +2787,7 @@ int main(void)
   RUN_TEST(test_zedit_save_respects_positive_load_cap_for_r_and_conditional_dependents);
   RUN_TEST(test_zedit_save_preserves_last_cmd_across_targetless_tv);
   RUN_TEST(test_zedit_save_clears_last_cmd_on_ge_zone_errors);
+  RUN_TEST(test_zedit_save_cascades_drop_from_removed_target_p_to_nested_p);
+  RUN_TEST(test_zedit_save_unresolved_p_leaves_conditional_r_indeterminate);
   return UNITY_END();
 }

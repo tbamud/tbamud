@@ -310,6 +310,12 @@ enum zedit_room_obj_state {
   ZEDIT_OBJ_REMOVED
 };
 
+enum zedit_replay_state {
+  ZEDIT_STATE_NO = 0,
+  ZEDIT_STATE_YES,
+  ZEDIT_STATE_MAYBE
+};
+
 struct zedit_loaded_obj {
   int rnum;
   int parent;
@@ -329,19 +335,38 @@ static int zedit_count_live_objs(const struct zedit_loaded_obj *objs,
   return live;
 }
 
+static void zedit_record_obj(struct zedit_loaded_obj *objs, int *num_objs,
+                             int rnum, int parent, bool on_floor)
+{
+  objs[*num_objs].rnum = rnum;
+  objs[*num_objs].parent = parent;
+  objs[*num_objs].on_floor = on_floor;
+  objs[*num_objs].alive = TRUE;
+  (*num_objs)++;
+}
+
 /* Inspect the first count saved commands in cmds (which hold exactly this
  * room's already-saved commands, because remove_room_zone_commands() strips
  * the room first and zedit_save_internally() re-inserts at pos++ from 0)
  * and report whether obj_rnum is currently loaded, was loaded and removed
- * by an intervening R, or was never loaded in this room. */
+ * by an intervening R, or was never loaded in this room.
+ *
+ * This replay models a cold-boot (empty-world) pass of this room's commands:
+ * it does not know about pre-existing copies already in play or loaded in
+ * other rooms.  When a preceding P targets a container not loaded in this
+ * room (parent == -1), its runtime outcome is indeterminate (it succeeds if
+ * the container exists in another room, or fails via ZONE_ERROR otherwise),
+ * so last_cmd becomes ZEDIT_STATE_MAYBE and a dependent conditional R will
+ * not conclusively mark a floor container as removed. */
 static enum zedit_room_obj_state
 zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
 {
   struct zedit_loaded_obj *objs;
   int *mobs;
   int i, j, k, num_objs = 0, num_mobs = 0;
-  int last_cmd = 0;
-  bool has_mob = FALSE, tmob = FALSE, tobj = FALSE, removed = FALSE;
+  enum zedit_replay_state last_cmd = ZEDIT_STATE_NO;
+  enum zedit_replay_state tobj = ZEDIT_STATE_NO;
+  bool has_mob = FALSE, tmob = FALSE, removed = FALSE;
 
   if (obj_rnum == NOTHING || count <= 0)
     return ZEDIT_OBJ_NONE;
@@ -350,12 +375,20 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
   CREATE(mobs, int, count);
 
   for (i = 0; i < count; i++) {
-    if (cmds[i].if_flag && !last_cmd)
-      continue;
+    bool maybe_cond = FALSE;
+    enum zedit_replay_state next_ok;
+
+    if (cmds[i].if_flag) {
+      if (last_cmd == ZEDIT_STATE_NO)
+        continue;
+      if (last_cmd == ZEDIT_STATE_MAYBE)
+        maybe_cond = TRUE;
+    }
+    next_ok = maybe_cond ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
 
     switch (cmds[i].command) {
     case '*':
-      last_cmd = 0;
+      last_cmd = ZEDIT_STATE_NO;
       break;
     case 'M':
       {
@@ -368,64 +401,55 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
           mobs[num_mobs++] = cmds[i].arg1;
           has_mob = TRUE;
           tmob = TRUE;
-          last_cmd = 1;
+          last_cmd = next_ok;
         } else {
-          last_cmd = 0;
+          last_cmd = ZEDIT_STATE_NO;
         }
-        tobj = FALSE;
+        tobj = ZEDIT_STATE_NO;
       }
       break;
     case 'O':
       if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
-        objs[num_objs].rnum = cmds[i].arg1;
-        objs[num_objs].parent = -1;
-        objs[num_objs].on_floor = TRUE;
-        objs[num_objs].alive = TRUE;
-        num_objs++;
-        tobj = TRUE;
-        last_cmd = 1;
+        zedit_record_obj(objs, &num_objs, cmds[i].arg1, -1, TRUE);
+        if (tobj != ZEDIT_STATE_YES)
+          tobj = next_ok;
+        last_cmd = next_ok;
       } else {
-        last_cmd = 0;
+        last_cmd = ZEDIT_STATE_NO;
       }
       tmob = FALSE;
       break;
     case 'G':
       if (!has_mob) {
-        last_cmd = 0;
+        last_cmd = ZEDIT_STATE_NO;
         break;
       }
       if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
-        objs[num_objs].rnum = cmds[i].arg1;
-        objs[num_objs].parent = -1;
-        objs[num_objs].on_floor = FALSE;
-        objs[num_objs].alive = TRUE;
-        num_objs++;
-        tobj = TRUE;
-        last_cmd = 1;
+        zedit_record_obj(objs, &num_objs, cmds[i].arg1, -1, FALSE);
+        if (tobj != ZEDIT_STATE_YES)
+          tobj = next_ok;
+        last_cmd = next_ok;
       } else {
-        last_cmd = 0;
+        last_cmd = ZEDIT_STATE_NO;
       }
       tmob = FALSE;
       break;
     case 'E':
       if (!has_mob) {
-        last_cmd = 0;
+        last_cmd = ZEDIT_STATE_NO;
         break;
       }
       if (zedit_count_live_objs(objs, num_objs, cmds[i].arg1) < cmds[i].arg2) {
         if (cmds[i].arg3 >= 0 && cmds[i].arg3 < NUM_WEARS) {
-          objs[num_objs].rnum = cmds[i].arg1;
-          objs[num_objs].parent = -1;
-          objs[num_objs].on_floor = FALSE;
-          objs[num_objs].alive = TRUE;
-          num_objs++;
-          tobj = TRUE;
-          last_cmd = 1;
+          zedit_record_obj(objs, &num_objs, cmds[i].arg1, -1, FALSE);
+          if (tobj != ZEDIT_STATE_YES)
+            tobj = next_ok;
+          last_cmd = next_ok;
         } else {
-          last_cmd = 0;
+          last_cmd = ZEDIT_STATE_NO;
         }
       } else {
-        last_cmd = 0;
+        last_cmd = ZEDIT_STATE_NO;
       }
       tmob = FALSE;
       break;
@@ -440,40 +464,46 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
             break;
           }
         }
-        objs[num_objs].rnum = cmds[i].arg1;
-        objs[num_objs].parent = parent;
-        objs[num_objs].on_floor = FALSE;
-        objs[num_objs].alive = TRUE;
-        num_objs++;
-        tobj = TRUE;
-        last_cmd = 1;
+        /* If parent == -1, the target container was not loaded in this room
+         * (saved via the cross-room objloaded fallback).  Keep the object
+         * recorded so chained P commands can still target it, but mark
+         * last_cmd indeterminate so a dependent conditional R cannot
+         * conclusively remove a floor container. */
+        zedit_record_obj(objs, &num_objs, cmds[i].arg1, parent, FALSE);
+        last_cmd = (parent >= 0) ? next_ok : ZEDIT_STATE_MAYBE;
+        if (tobj != ZEDIT_STATE_YES)
+          tobj = last_cmd;
       } else {
-        last_cmd = 0;
+        last_cmd = ZEDIT_STATE_NO;
       }
       tmob = FALSE;
       break;
     case 'R':
       /* obj_to_room() appends to world[room].contents, so R removes the
        * oldest matching floor load in this room, and extract_obj()
-       * recursively extracts any objects nested inside it. */
-      for (j = 0; j < num_objs; j++) {
-        if (objs[j].alive && objs[j].on_floor && objs[j].rnum == cmds[i].arg2) {
-          objs[j].alive = FALSE;
-          for (k = j + 1; k < num_objs; k++) {
-            if (objs[k].alive && objs[k].parent >= 0 && !objs[objs[k].parent].alive)
-              objs[k].alive = FALSE;
+       * recursively extracts any objects nested inside it.  When R is
+       * gated on an indeterminate last_cmd, skip removal rather than
+       * risking a false ZEDIT_OBJ_REMOVED drop. */
+      if (!maybe_cond) {
+        for (j = 0; j < num_objs; j++) {
+          if (objs[j].alive && objs[j].on_floor && objs[j].rnum == cmds[i].arg2) {
+            objs[j].alive = FALSE;
+            for (k = j + 1; k < num_objs; k++) {
+              if (objs[k].alive && objs[k].parent >= 0 && !objs[objs[k].parent].alive)
+                objs[k].alive = FALSE;
+            }
+            break;
           }
-          break;
         }
       }
       tmob = FALSE;
-      tobj = FALSE;
-      last_cmd = 1;
+      tobj = ZEDIT_STATE_NO;
+      last_cmd = next_ok;
       break;
     case 'D':
       tmob = FALSE;
-      tobj = FALSE;
-      last_cmd = 1;
+      tobj = ZEDIT_STATE_NO;
+      last_cmd = next_ok;
       break;
     case 'T':
     case 'V':
@@ -482,19 +512,21 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
        * otherwise last_cmd is left unchanged. */
       if (cmds[i].arg1 == MOB_TRIGGER) {
         if (tmob)
-          last_cmd = 1;
+          last_cmd = next_ok;
       } else if (cmds[i].arg1 == OBJ_TRIGGER) {
-        if (tobj)
-          last_cmd = 1;
+        if (tobj == ZEDIT_STATE_YES)
+          last_cmd = next_ok;
+        else if (tobj == ZEDIT_STATE_MAYBE && last_cmd == ZEDIT_STATE_NO)
+          last_cmd = ZEDIT_STATE_MAYBE;
       } else if (cmds[i].arg1 == WLD_TRIGGER) {
         if (cmds[i].arg3 != NOWHERE && cmds[i].arg3 <= top_of_world)
-          last_cmd = 1;
+          last_cmd = next_ok;
         else
-          last_cmd = 0;
+          last_cmd = ZEDIT_STATE_NO;
       }
       break;
     default:
-      last_cmd = 0;
+      last_cmd = ZEDIT_STATE_NO;
       break;
     }
   }
@@ -579,6 +611,7 @@ static void zedit_save_internally(struct descriptor_data *d)
           }
         }
         write_to_output(d, "Put command not saved since another object was not loaded first.\r\n");
+        zone_rnum_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
         tmob_valid = FALSE;
         tobj_valid = FALSE;
         continue;
