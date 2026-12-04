@@ -2741,6 +2741,69 @@ static void test_zedit_save_unresolved_p_leaves_conditional_r_indeterminate(void
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
 }
 
+/* 46. Conditional M under MAYBE leaves tmob indeterminate so T(MOB) cannot trigger conditional R */
+static void test_zedit_save_uncertain_mob_does_not_upgrade_tmob_for_conditional_r(void)
+{
+  struct descriptor_data *dz = make_builder("UncertainTmobZedit");
+  room_rnum r3000 = real_room(3000);
+  mob_rnum mGuard = real_mobile(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[6];
+
+  /* O(chest) -> P(key->bag)[unresolved] -> M(guard,if=1) -> T(MOB) -> R(chest,if=1) -> P(key->chest) */
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'O'; cmds[0].arg1 = oChest; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'P'; cmds[1].if_flag = 0;   cmds[1].arg1 = oKey; cmds[1].arg2 = 1; cmds[1].arg3 = oBag;
+  cmds[2].command = 'M'; cmds[2].if_flag = 1;   cmds[2].arg1 = mGuard; cmds[2].arg2 = 1; cmds[2].arg3 = r3000;
+  cmds[3].command = 'T'; cmds[3].if_flag = 0;   cmds[3].arg1 = MOB_TRIGGER; cmds[3].arg2 = 0; cmds[3].arg3 = r3000;
+  cmds[4].command = 'R'; cmds[4].if_flag = 1;   cmds[4].arg1 = r3000; cmds[4].arg2 = oChest;
+  cmds[5].command = 'P'; cmds[5].if_flag = 0;   cmds[5].arg1 = oKey; cmds[5].arg2 = 2; cmds[5].arg3 = oChest;
+
+  open_zedit(dz, 3000, cmds, 6);
+  OLC_ZONE(dz)->age = 1;
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[5].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[5].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[6].command);
+}
+
+/* 47. Conditional O under MAYBE stays uncertain so a later P targeting it cannot trigger conditional R */
+static void test_zedit_save_uncertain_container_keeps_dependent_p_and_r_indeterminate(void)
+{
+  struct descriptor_data *dz = make_builder("UncertainObjZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[7];
+
+  /* O(chest) -> P(bag->oKey)[unresolved] -> O(oKey,if=1)[uncertain] -> P(bag->oKey)[uncertain]
+   * -> R(chest,if=1)[skipped] -> O(bag) -> P(oKey->chest)[kept] */
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'O'; cmds[0].arg1 = oChest; cmds[0].arg2 = 1; cmds[0].arg3 = r3000;
+  cmds[1].command = 'P'; cmds[1].if_flag = 0;   cmds[1].arg1 = oBag; cmds[1].arg2 = 1; cmds[1].arg3 = oKey;
+  cmds[2].command = 'O'; cmds[2].if_flag = 1;   cmds[2].arg1 = oKey; cmds[2].arg2 = 2; cmds[2].arg3 = r3000;
+  cmds[3].command = 'P'; cmds[3].if_flag = 0;   cmds[3].arg1 = oBag; cmds[3].arg2 = 2; cmds[3].arg3 = oKey;
+  cmds[4].command = 'R'; cmds[4].if_flag = 1;   cmds[4].arg1 = r3000; cmds[4].arg2 = oChest;
+  cmds[5].command = 'O'; cmds[5].arg1 = oBag;   cmds[5].arg2 = 3; cmds[5].arg3 = r3000;
+  cmds[6].command = 'P'; cmds[6].if_flag = 0;   cmds[6].arg1 = oKey; cmds[6].arg2 = 3; cmds[6].arg3 = oChest;
+
+  open_zedit(dz, 3000, cmds, 7);
+  OLC_ZONE(dz)->age = 1;
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[6].command);
+  TEST_ASSERT_EQUAL_INT((int)oChest, zone_table[1].cmd[6].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[7].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2789,5 +2852,7 @@ int main(void)
   RUN_TEST(test_zedit_save_clears_last_cmd_on_ge_zone_errors);
   RUN_TEST(test_zedit_save_cascades_drop_from_removed_target_p_to_nested_p);
   RUN_TEST(test_zedit_save_unresolved_p_leaves_conditional_r_indeterminate);
+  RUN_TEST(test_zedit_save_uncertain_mob_does_not_upgrade_tmob_for_conditional_r);
+  RUN_TEST(test_zedit_save_uncertain_container_keeps_dependent_p_and_r_indeterminate);
   return UNITY_END();
 }
