@@ -304,12 +304,6 @@ static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum 
                               "written; see the syslog.\r\n");
 }
 
-enum zedit_room_obj_state {
-  ZEDIT_OBJ_NONE = 0,
-  ZEDIT_OBJ_PRESENT,
-  ZEDIT_OBJ_REMOVED
-};
-
 enum zedit_replay_state {
   ZEDIT_STATE_NO = 0,
   ZEDIT_STATE_YES,
@@ -378,18 +372,17 @@ static void zedit_record_obj(struct zedit_loaded_obj *objs, int *num_objs,
 /* Inspect the first count saved commands in cmds (which hold exactly this
  * room's already-saved commands, because remove_room_zone_commands() strips
  * the room first and zedit_save_internally() re-inserts at pos++ from 0)
- * and report whether obj_rnum is currently loaded, was loaded and removed
- * by an intervening R, or was never loaded in this room.
+ * and report whether obj_rnum is currently loaded in this room.
  *
  * This replay models a cold-boot (empty-world) pass of this room's commands:
- * it does not know about pre-existing copies already in play or loaded in
- * other rooms.  When a preceding P targets a container not definitely loaded
- * in this room, its runtime outcome is indeterminate (it succeeds if the
- * container exists elsewhere, or fails via ZONE_ERROR otherwise), so
- * uncertainty propagates through last_cmd, has_mob, tmob, tobj, and any
- * dependent loads, ensuring a conditional R gated on indeterminate state
- * never conclusively marks a floor container as removed. */
-static enum zedit_room_obj_state
+ * it only adds preservation on top of zedit_save_internally()'s objloaded
+ * rule and never vetoes a P that objloaded already accepts (since
+ * get_obj_num() searches the entire world and containers may exist in other
+ * rooms).  When a preceding P targets a container not definitely loaded in
+ * this room, uncertainty propagates through last_cmd, has_mob, tmob, tobj,
+ * and dependent loads so a conditional R gated on indeterminate state never
+ * conclusively removes a floor container. */
+static bool
 zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
 {
   struct zedit_loaded_obj *objs;
@@ -399,10 +392,9 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
   enum zedit_replay_state has_mob = ZEDIT_STATE_NO;
   enum zedit_replay_state tmob = ZEDIT_STATE_NO;
   enum zedit_replay_state tobj = ZEDIT_STATE_NO;
-  bool removed = FALSE;
 
   if (obj_rnum == NOTHING || count <= 0)
-    return ZEDIT_OBJ_NONE;
+    return FALSE;
 
   CREATE(objs, struct zedit_loaded_obj, count);
   CREATE(mobs, struct zedit_loaded_mob, count);
@@ -611,19 +603,16 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
   }
 
   for (i = 0; i < num_objs; i++) {
-    if (objs[i].rnum == obj_rnum) {
-      if (objs[i].alive) {
-        free(mobs);
-        free(objs);
-        return ZEDIT_OBJ_PRESENT;
-      }
-      removed = TRUE;
+    if (objs[i].alive && objs[i].rnum == obj_rnum) {
+      free(mobs);
+      free(objs);
+      return TRUE;
     }
   }
 
   free(mobs);
   free(objs);
-  return removed ? ZEDIT_OBJ_REMOVED : ZEDIT_OBJ_NONE;
+  return FALSE;
 }
 
 /* Save all the information in the player's temporary buffer back into
@@ -678,16 +667,12 @@ static void zedit_save_internally(struct descriptor_data *d)
           tobj_valid = FALSE;
           continue;
         }
-        {
-          enum zedit_room_obj_state target_state =
-            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3);
-          if (target_state == ZEDIT_OBJ_PRESENT ||
-              (objloaded && target_state != ZEDIT_OBJ_REMOVED)) {
-            tmob_valid = FALSE;
-            tobj_valid = TRUE;
-            num_del = 0;
-            break;
-          }
+        if (objloaded ||
+            zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3)) {
+          tmob_valid = FALSE;
+          tobj_valid = TRUE;
+          num_del = 0;
+          break;
         }
         write_to_output(d, "Put command not saved since another object was not loaded first.\r\n");
         zone_rnum_list_add(&del_containers, &num_del, &cap_del, MYCMD.arg1);
