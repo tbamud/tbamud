@@ -2804,6 +2804,38 @@ static void test_zedit_save_uncertain_container_keeps_dependent_p_and_r_indeterm
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[7].command);
 }
 
+/* 48. Uncertain newer container does not bind P's parent to a removable chest when an older copy exists */
+static void test_zedit_save_ambiguous_parent_survives_outer_r(void)
+{
+  struct descriptor_data *dz = make_builder("AmbiguousParentZedit");
+  room_rnum r3000 = real_room(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oKey = real_object(3002);
+  struct reset_com cmds[7];
+
+  /* O(bag,2) -> O(chest,1) -> P(key->key)[unresolved] -> P(bag->chest,if=1)[uncertain]
+   * -> P(key->bag)[ambiguous parent] -> R(chest) -> P(chest->key)[kept] */
+  memset(cmds, 0, sizeof(cmds));
+  cmds[0].command = 'O'; cmds[0].arg1 = oBag;   cmds[0].arg2 = 2; cmds[0].arg3 = r3000;
+  cmds[1].command = 'O'; cmds[1].arg1 = oChest; cmds[1].arg2 = 1; cmds[1].arg3 = r3000;
+  cmds[2].command = 'P'; cmds[2].if_flag = 0;   cmds[2].arg1 = oKey;   cmds[2].arg2 = 1; cmds[2].arg3 = oKey;
+  cmds[3].command = 'P'; cmds[3].if_flag = 1;   cmds[3].arg1 = oBag;   cmds[3].arg2 = 2; cmds[3].arg3 = oChest;
+  cmds[4].command = 'P'; cmds[4].if_flag = 0;   cmds[4].arg1 = oKey;   cmds[4].arg2 = 2; cmds[4].arg3 = oBag;
+  cmds[5].command = 'R'; cmds[5].if_flag = 0;   cmds[5].arg1 = r3000;  cmds[5].arg2 = oChest;
+  cmds[6].command = 'P'; cmds[6].if_flag = 0;   cmds[6].arg1 = oChest; cmds[6].arg2 = 2; cmds[6].arg3 = oKey;
+
+  open_zedit(dz, 3000, cmds, 7);
+  OLC_ZONE(dz)->age = 1;
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[6].command);
+  TEST_ASSERT_EQUAL_INT((int)oKey, zone_table[1].cmd[6].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[7].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -2854,5 +2886,6 @@ int main(void)
   RUN_TEST(test_zedit_save_unresolved_p_leaves_conditional_r_indeterminate);
   RUN_TEST(test_zedit_save_uncertain_mob_does_not_upgrade_tmob_for_conditional_r);
   RUN_TEST(test_zedit_save_uncertain_container_keeps_dependent_p_and_r_indeterminate);
+  RUN_TEST(test_zedit_save_ambiguous_parent_survives_outer_r);
   return UNITY_END();
 }

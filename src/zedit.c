@@ -517,33 +517,39 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
         if (min_objs < cmds[i].arg2) {
           int parent = -1;
           bool has_definite_parent = FALSE;
+          bool parent_ambiguous = FALSE;
           bool uncertain;
           enum zedit_replay_state res;
           /* read_object() prepends to object_list, so get_obj_num() finds the
-           * newest matching container. */
+           * newest matching container.  If that newest match is uncertain,
+           * leave parent as -1 so R on an outer container cannot falsely
+           * cascade-kill an object that may land in an older definite copy. */
           for (j = num_objs - 1; j >= 0; j--) {
             if (objs[j].alive && objs[j].rnum == cmds[i].arg3) {
-              if (parent < 0)
-                parent = j;
               if (!objs[j].uncertain) {
+                if (!parent_ambiguous)
+                  parent = j;
                 has_definite_parent = TRUE;
                 break;
               }
+              parent_ambiguous = TRUE;
             }
           }
           /* If no definite container was loaded in this room, the target may
            * exist in another room (succeeds) or be absent (ZONE_ERROR).  Keep
            * the object recorded as uncertain so chained P commands still work
-           * while last_cmd stays ZEDIT_STATE_MAYBE. */
+           * while last_cmd stays ZEDIT_STATE_MAYBE.  In reset_zone(), a
+           * missing target breaks out before tmob = NULL. */
           uncertain = maybe_cond || !has_definite_parent || (max_objs >= cmds[i].arg2);
           res = uncertain ? ZEDIT_STATE_MAYBE : ZEDIT_STATE_YES;
           zedit_record_obj(objs, &num_objs, cmds[i].arg1, parent, FALSE, uncertain);
           tobj = zedit_state_set(tobj, res);
           last_cmd = res;
+          tmob = zedit_state_clear(tmob, maybe_cond || !has_definite_parent);
         } else {
           last_cmd = ZEDIT_STATE_NO;
+          tmob = zedit_state_clear(tmob, maybe_cond);
         }
-        tmob = zedit_state_clear(tmob, maybe_cond);
       }
       break;
     case 'R':
