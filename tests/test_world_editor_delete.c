@@ -4896,9 +4896,9 @@ static void test_zedit_e_wear_slot_edit_allowed_before_foreign_conditional(void)
   TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
 }
 
-/* 90. Zone 269 shape: deleting an unconditional root through an own if_flag == 1
- * row before a foreign if_flag == 1 row is refused with a delete-specific hint */
-static void test_zedit_delete_uncond_root_through_own_conditional_refused_zone269(void)
+/* 90. Deleting an unconditional root through an own if_flag == 1 row before a
+ * foreign if_flag == 1 row is refused with a delete-specific hint */
+static void test_zedit_delete_uncond_root_through_own_conditional_refused(void)
 {
   struct descriptor_data *dy = make_builder("RoomYZedit");
   room_rnum rX = real_room(3000), rY = real_room(3001), rZ = real_room(3002);
@@ -4955,6 +4955,72 @@ static void test_zedit_row0_dead_live_slot_clears_if_flag_on_save(void)
   TEST_ASSERT_EQUAL_INT(0, zone_table[1].cmd[0].if_flag);
   TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
+/* 92. Zone 269 shape (room 26966 after its feather): O(Y, if=0) -> D(Z, if=1)
+ * -> D(Y, if=1) -> D(W, if=1).  An unconditional insert after the O skips Z's
+ * door, stops before Y's own door and is refused for W's.  The hint must not
+ * suggest if-flag 'y': unadvanced, the conditional row lands before Z's door
+ * and is refused too. */
+static void test_zedit_uncond_chain_hint_only_when_conditional_would_save(void)
+{
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+  room_rnum rW = real_room(3000), rY = real_room(3001), rZ = real_room(3002);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = real_object(3000); zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rY;
+  zone_table[1].cmd[1].command = 'D'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = rZ; zone_table[1].cmd[1].arg2 = SOUTH; zone_table[1].cmd[1].arg3 = 1;
+  zone_table[1].cmd[2].command = 'D'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = rY; zone_table[1].cmd[2].arg2 = NORTH; zone_table[1].cmd[2].arg3 = 1;
+  zone_table[1].cmd[3].command = 'D'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = rW; zone_table[1].cmd[3].arg2 = EAST; zone_table[1].cmd[3].arg3 = 2;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "n"); feed_zedit(dy, "1"); feed_zedit(dy, "o");
+  feed_zedit(dy, "n"); feed_zedit(dy, "3001"); feed_zedit(dy, "5");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_NULL(strstr(out_buf, "if-flag 'y'"));
+
+  /* The conditional version is refused for Z's door. */
+  feed_zedit(dy, "d"); feed_zedit(dy, "1");
+  feed_zedit(dy, "n"); feed_zedit(dy, "1"); feed_zedit(dy, "o");
+  feed_zedit(dy, "y"); feed_zedit(dy, "3001"); feed_zedit(dy, "5");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3002"));
+  feed_zedit(dy, "q"); feed_zedit(dy, "n");
+  TEST_ASSERT_NULL(dy->olc);
+}
+
+/* 93. Repointing a conditional G deeper in a run that ends in another room's
+ * conditional row saves, matching deleting and re-adding the conditional G. */
+static void test_zedit_conditional_edit_deep_in_foreign_chain_saves(void)
+{
+  struct descriptor_data *dx = make_builder("RoomXZedit");
+  room_rnum rX = real_room(3000), rY = real_room(3001);
+
+  /* M(X) -> G(o0, if=1) -> D(X, if=1) -> O(o2, Y, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = real_mobile(3000); zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'G'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = real_object(3000); zone_table[1].cmd[1].arg2 = 1;
+  zone_table[1].cmd[2].command = 'D'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = rX; zone_table[1].cmd[2].arg2 = NORTH; zone_table[1].cmd[2].arg3 = 1;
+  zone_table[1].cmd[3].command = 'O'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = real_object(3002); zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = rY;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dx, 3000);
+  feed_zedit(dx, "e"); feed_zedit(dx, "1"); feed_zedit(dx, "g");
+  feed_zedit(dx, "y"); feed_zedit(dx, "3001"); feed_zedit(dx, "1");
+  feed_zedit(dx, "q"); feed_zedit(dx, "y");
+  TEST_ASSERT_NULL(dx->olc);
+  TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_INT(1, zone_table[1].cmd[1].if_flag);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[3].command);
 }
 
 int main(void)
@@ -5049,7 +5115,9 @@ int main(void)
   RUN_TEST(test_zedit_uncond_insert_refused_inside_foreign_chain_through_own_row);
   RUN_TEST(test_zedit_row0_door_state_edit_keeps_if_flag);
   RUN_TEST(test_zedit_e_wear_slot_edit_allowed_before_foreign_conditional);
-  RUN_TEST(test_zedit_delete_uncond_root_through_own_conditional_refused_zone269);
+  RUN_TEST(test_zedit_delete_uncond_root_through_own_conditional_refused);
   RUN_TEST(test_zedit_row0_dead_live_slot_clears_if_flag_on_save);
+  RUN_TEST(test_zedit_uncond_chain_hint_only_when_conditional_would_save);
+  RUN_TEST(test_zedit_conditional_edit_deep_in_foreign_chain_saves);
   return UNITY_END();
 }

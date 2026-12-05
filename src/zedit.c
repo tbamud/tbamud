@@ -1042,6 +1042,7 @@ static int zedit_resolve_insert_pos(const struct reset_com *cmds,
 {
   const struct reset_com *entry = &saved[k];
   int ins_pos = last_live_pos + 1;
+  int base_pos;
   int conflict;
 
   if (out_conflict_idx)
@@ -1075,6 +1076,7 @@ static int zedit_resolve_insert_pos(const struct reset_com *cmds,
   /* An unconditional new row must not split a foreign conditional chain
    * hanging off the previous live command; advance past consecutive foreign
    * if_flag == 1 rows unless doing so would clobber entry's own registers. */
+  base_pos = ins_pos;
   if (!entry->if_flag) {
     while (cmds[ins_pos].command != 'S' &&
            cmds[ins_pos].if_flag &&
@@ -1095,7 +1097,7 @@ static int zedit_resolve_insert_pos(const struct reset_com *cmds,
     if (out_conflict_idx)
       *out_conflict_idx = conflict;
     if (out_uncond_chain && !entry->if_flag && conflict > ins_pos &&
-        entry->command != 'M') {
+        ins_pos == base_pos && entry->command != 'M') {
       bool tmob_1, tmob_0, tobj_1, tobj_0;
       zedit_entry_trig_perturb(entry, &tmob_1, &tmob_0, &tobj_1, &tobj_0);
       if (zedit_find_trig_register_conflict(cmds, is_foreign, ins_pos,
@@ -1433,13 +1435,17 @@ static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
                   ? saved_draft_idx[sim_saved_idx[p]] : sim_saved_idx[p];
 
     /* Changing type, if_flag, or (for loads) target entity or zero/non-zero cap
-     * before a contiguous if_flag == 1 run containing a foreign row alters that
-     * foreign row's warm-reset gating (and turning if_flag 1 -> 0 can let a
-     * foreign row execute without its anchor).  For 'E', changing only the wear
-     * slot (arg3) does not affect last_cmd because zedit validates 0..NUM_WEARS-1
-     * and reset_zone() always succeeds for any valid slot. */
+     * before a foreign if_flag == 1 row alters its warm-reset gating.  Walk the
+     * whole contiguous if_flag == 1 run whenever the row is unconditional before
+     * or after the edit (1->0 can let later rows run without their anchor; 0->0
+     * and 0->1 match Phase 1's unconditional-root check), while keeping 1->1
+     * edits one-row deep to match deleting and re-inserting a conditional row.
+     * For 'E', changing only the wear slot (arg3) does not affect last_cmd
+     * because zedit validates 0..NUM_WEARS-1 and reset_zone() always succeeds
+     * for any valid slot. */
     {
-      int f = zedit_first_foreign_in_chain(sim, sim_foreign, p + 1, TRUE);
+      int f = zedit_first_foreign_in_chain(sim, sim_foreign, p + 1,
+                                           !orig->if_flag || !entry->if_flag);
       if (f >= 0) {
         bool cap_zero_changed = is_load && ((orig->arg2 <= 0) != (entry->arg2 <= 0));
         bool target_changed = is_load &&
