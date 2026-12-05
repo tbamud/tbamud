@@ -129,7 +129,12 @@ zone_rnum real_zone(zone_vnum vnum)
 
 trig_rnum real_trigger(trig_vnum vnum)
 {
-  (void)vnum;
+  int i;
+  if (!trig_index)
+    return NOTHING;
+  for (i = 0; i < top_of_trigt; i++)
+    if (trig_index[i] && trig_index[i]->vnum == vnum)
+      return (trig_rnum)i;
   return NOTHING;
 }
 
@@ -3621,6 +3626,567 @@ static void test_zedit_unconditional_insert_skips_foreign_conditional_chain(void
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
 }
 
+/* 69. Cap-only edit preserves dependent cmd_ids so deleting chest still disables nested P */
+static void test_zedit_cap_only_edit_preserves_dependent_cmd_ids_on_delete(void)
+{
+  struct descriptor_data *del = make_builder("ObjDeleter");
+  struct descriptor_data *dz = make_builder("RoomZedit");
+  room_rnum rX = real_room(3000);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oCoin = real_object(3002);
+
+  /* O(bag) -> O(chest, cap=1) -> P(bag -> chest, if=1) -> P(coin -> bag, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oBag;   zone_table[1].cmd[0].arg2 = 2; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rX;
+  zone_table[1].cmd[2].command = 'P'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oBag;  zone_table[1].cmd[2].arg2 = 2; zone_table[1].cmd[2].arg3 = oChest;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oCoin; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  TEST_ASSERT_EQUAL_INT(4, count_commands(OLC_ZONE(dz)->cmd));
+
+  /* Cap-only edit on row 1: O(chest) cap 1 -> 2. */
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "o");
+  feed_zedit(dz, "n");
+  feed_zedit(dz, "3001");
+  feed_zedit(dz, "2");
+
+  /* Delete chest (3001) live: all three dependent rows must be disabled via cmd_id. */
+  open_oedit(del, 3001);
+  feed_oedit(del, "x");
+  feed_oedit(del, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(dz)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz)->cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz)->cmd[3].command);
+
+  /* Saving must NOT resurrect P(coin -> bag) onto the surviving O(bag). */
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3000), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+}
+
+/* 70. Removing nested P inside R-removed container does not undercount surviving container */
+static void test_zedit_room_grouping_nested_p_removal_keeps_surviving_container_count(void)
+{
+  struct descriptor_data *dc = make_builder("RoomCZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  room_rnum rC = real_room(3002);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oCrate = real_object(3001);
+  obj_rnum oCoin = real_object(3002);
+
+  /* O(chest, A, cap=2) -> O(crate, B, cap=1) -> P(chest -> crate, cap=2) ->
+   * R(B, crate) -> O(chest, C, cap=1) -> P(coin -> chest). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 7);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oChest; zone_table[1].cmd[0].arg2 = 2; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oCrate; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = 'P'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oChest; zone_table[1].cmd[2].arg2 = 2; zone_table[1].cmd[2].arg3 = oCrate;
+  zone_table[1].cmd[3].command = 'R'; zone_table[1].cmd[3].arg1 = rB; zone_table[1].cmd[3].arg2 = oCrate;
+  zone_table[1].cmd[4].command = 'O'; zone_table[1].cmd[4].arg1 = oChest; zone_table[1].cmd[4].arg2 = 1; zone_table[1].cmd[4].arg3 = rC;
+  zone_table[1].cmd[5].command = 'P'; zone_table[1].cmd[5].if_flag = 0; zone_table[1].cmd[5].arg1 = oCoin; zone_table[1].cmd[5].arg2 = 1; zone_table[1].cmd[5].arg3 = oChest;
+  zone_table[1].cmd[6].command = 'S';
+
+  /* A's chest survives so C's cap=1 chest cannot load; P(coin -> chest) belongs to A. */
+  open_zedit_from_live(dc, 3002);
+  TEST_ASSERT_EQUAL_INT(1, count_commands(OLC_ZONE(dc)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(dc)->cmd[0].command);
+
+  /* Delete C's cap-exhausted O and save: P(coin -> chest) must survive. */
+  feed_zedit(dc, "d");
+  feed_zedit(dc, "0");
+  feed_zedit(dc, "q");
+  feed_zedit(dc, "y");
+  TEST_ASSERT_NULL(dc->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+}
+
+/* 71. Guaranteed cap failure preserves previous tobj owner for unconditional T without stealing conditional T */
+static void test_zedit_room_grouping_cap_failure_preserves_load_owner_for_uncond_tv(void)
+{
+  struct descriptor_data *da = make_builder("RoomAZedit");
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oKey = real_object(3001);
+
+  /* O(chest, A, cap=1) -> O(key, B, cap=0) -> T(OBJ, if=1, arg3=B) -> T(OBJ, if=0, arg3=B). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oChest; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oKey;   zone_table[1].cmd[1].arg2 = 0; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = OBJ_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'T'; zone_table[1].cmd[3].if_flag = 0; zone_table[1].cmd[3].arg1 = OBJ_TRIGGER; zone_table[1].cmd[3].arg2 = 0; zone_table[1].cmd[3].arg3 = rB;
+  zone_table[1].cmd[4].command = 'S';
+
+  /* Unconditional T attaches to A's chest; skipped conditional T stays in B. */
+  open_zedit_from_live(da, 3000);
+  TEST_ASSERT_EQUAL_INT(2, count_commands(OLC_ZONE(da)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(da)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('T', OLC_ZONE(da)->cmd[1].command);
+  TEST_ASSERT_FALSE(OLC_ZONE(da)->cmd[1].if_flag);
+  feed_zedit(da, "q");
+
+  open_zedit_from_live(db, 3001);
+  TEST_ASSERT_EQUAL_INT(2, count_commands(OLC_ZONE(db)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(db)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('T', OLC_ZONE(db)->cmd[1].command);
+  TEST_ASSERT_TRUE(OLC_ZONE(db)->cmd[1].if_flag);
+
+  /* Deleting B's zero-cap O drops B's skipped conditional T, but preserves A's unconditional T. */
+  feed_zedit(db, "d");
+  feed_zedit(db, "0");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[1].command);
+  TEST_ASSERT_FALSE(zone_table[1].cmd[1].if_flag);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
+/* 72. Definite G/E and P loads update global container counts so cap-exhausted O cannot steal P */
+static void test_zedit_room_grouping_counts_definite_ge_and_p_loads(void)
+{
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oCrate = real_object(3001);
+  obj_rnum oCoin = real_object(3002);
+
+  /* Part A: M(A, cap=1) -> G(chest, cap=1, if=1) -> O(chest, B, cap=1) -> P(coin -> chest). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0;     zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'G'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 1;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = oChest; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 0; zone_table[1].cmd[3].arg1 = oCoin; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oChest;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  TEST_ASSERT_EQUAL_INT(1, count_commands(OLC_ZONE(db)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(db)->cmd[0].command);
+
+  feed_zedit(db, "d");
+  feed_zedit(db, "0");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+
+  /* Part B: O(crate, A, cap=1) -> P(chest -> crate, cap=1, if=1) -> O(chest, B, cap=1) -> P(coin -> chest). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oCrate; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'P'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = oCrate;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = oChest; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 0; zone_table[1].cmd[3].arg1 = oCoin; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oChest;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  TEST_ASSERT_EQUAL_INT(1, count_commands(OLC_ZONE(db)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(db)->cmd[0].command);
+  feed_zedit(db, "q");
+}
+
+/* 73. Conditional R skipped after failed predecessor does not remove surviving container */
+static void test_zedit_room_grouping_skips_conditional_r_after_failed_predecessor(void)
+{
+  struct descriptor_data *da = make_builder("RoomAZedit");
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oCoin = real_object(3001);
+
+  /* O(chest, A, cap=2) -> O(chest, B, cap=2) -> '*' -> R(B, chest, if=1) -> P(coin -> chest, if=0). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oChest; zone_table[1].cmd[0].arg2 = 2; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 2; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = '*';
+  zone_table[1].cmd[3].command = 'R'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = rB; zone_table[1].cmd[3].arg2 = oChest;
+  zone_table[1].cmd[4].command = 'P'; zone_table[1].cmd[4].if_flag = 0; zone_table[1].cmd[4].arg1 = oCoin; zone_table[1].cmd[4].arg2 = 1; zone_table[1].cmd[4].arg3 = oChest;
+  zone_table[1].cmd[5].command = 'S';
+
+  /* R is skipped after '*', so B's chest survives and P(coin -> chest) belongs to B, not A. */
+  open_zedit_from_live(da, 3000);
+  TEST_ASSERT_EQUAL_INT(1, count_commands(OLC_ZONE(da)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(da)->cmd[0].command);
+  feed_zedit(da, "q");
+
+  open_zedit_from_live(db, 3001);
+  TEST_ASSERT_EQUAL_INT(4, count_commands(OLC_ZONE(db)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(db)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(db)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('R', OLC_ZONE(db)->cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('P', OLC_ZONE(db)->cmd[3].command);
+  feed_zedit(db, "q");
+}
+
+/* 74. Converting E to T/V initializes arg3 immediately so deleting room at old wear slot does not cancel edit */
+static void test_zedit_converting_e_to_t_ignores_unrelated_room_delete_at_old_wear_slot(void)
+{
+  struct descriptor_data *del = make_builder("RoomDeleter");
+  struct descriptor_data *dz = make_builder("RoomZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rTop = real_room(3002);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+
+  /* Ensure room 3002's rnum matches a wear slot integer stored in E.arg3. */
+  TEST_ASSERT_EQUAL_UINT16(3, rTop);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 3);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = o0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'E'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = o1; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = (int)rTop;
+  zone_table[1].cmd[2].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+
+  /* Convert row 1 from E to T and pause at ZEDIT_ARG1 (before ZEDIT_ARG2). */
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "t");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_ARG1, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_INT((int)rX, OLC_ZONE(dz)->cmd[1].arg3);
+
+  /* Delete room 3002 (rnum == 3, matching old E.arg3): must NOT disable the new T or exit its editor. */
+  open_redit(del, 3002);
+  feed_redit(del, "x");
+  feed_redit(del, "y");
+
+  TEST_ASSERT_EQUAL_INT(ZEDIT_ARG1, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_CHAR('T', OLC_ZONE(dz)->cmd[1].command);
+
+  /* Finish entering T (OBJ_TRIGGER, trig 3000) and save. */
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "3000");
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_room(3000), zone_table[1].cmd[1].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
+/* 75. Draft load deletion reconciles dependent cmd_ids without detaching O's P(* -> chest) chains */
+static void test_zedit_draft_delete_detaches_reparented_dependents_safely(void)
+{
+  struct descriptor_data *del_mob = make_builder("MobDeleter");
+  struct descriptor_data *del_obj = make_builder("ObjDeleter");
+  struct descriptor_data *dz = make_builder("RoomZedit");
+  room_rnum rX = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+  obj_rnum oBag = real_object(3000);
+  obj_rnum oChest = real_object(3001);
+  obj_rnum oCoin = real_object(3002);
+
+  /* Part A: M(3000) -> M(3001) -> E(gear). Delete M(3001) in draft, then delete mob 3001 live. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = m1; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rX;
+  zone_table[1].cmd[2].command = 'E'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oBag; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = WEAR_BODY;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  feed_zedit(dz, "d");
+  feed_zedit(dz, "1");
+
+  /* Live delete of mob 3001 must NOT disable E(gear), which now belongs to M(3000). */
+  open_medit(del_mob, 3001);
+  feed_medit(del_mob, "x");
+  feed_medit(del_mob, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('E', OLC_ZONE(dz)->cmd[1].command);
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+
+  /* Part B: O(bag) -> O(chest) -> P(bag -> chest) -> P(coin -> bag). Deleting ONLY O(chest)
+   * in draft must NOT detach P(coin -> bag) from chest's live delete cascade. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oBag;   zone_table[1].cmd[0].arg2 = 2; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rX;
+  zone_table[1].cmd[2].command = 'P'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oBag;  zone_table[1].cmd[2].arg2 = 2; zone_table[1].cmd[2].arg3 = oChest;
+  zone_table[1].cmd[3].command = 'P'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = oCoin; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = oBag;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  feed_zedit(dz, "d");
+  feed_zedit(dz, "1");
+
+  open_oedit(del_obj, 3001);
+  feed_oedit(del_obj, "x");
+  feed_oedit(del_obj, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz)->cmd[2].command);
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
+}
+
+/* 76. Conflicting conditional insert before foreign if_flag chain refuses save atomically and keeps draft open */
+static void test_zedit_conditional_insert_before_foreign_chain_refuses_save_and_keeps_draft(void)
+{
+  struct descriptor_data *dx = make_builder("RoomXZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum oY = real_object(3001);
+
+  /* M(X) -> O(Y, if=1). Insert conditional O(X, 3002, cap=0, if=1) at row 1. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 3);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oY; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'S';
+
+  open_zedit_from_live(dx, 3000);
+  /* Also edit zone name to verify refusal is atomic (headers untouched too). */
+  feed_zedit(dx, "z");
+  feed_zedit(dx, "Renamed Zone");
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "o");
+  feed_zedit(dx, "y");
+  feed_zedit(dx, "3002");
+  feed_zedit(dx, "0");
+
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+
+  /* Save must be refused, draft kept open at main menu, live table & header untouched. */
+  TEST_ASSERT_NOT_NULL(dx->olc);
+  TEST_ASSERT_EQUAL_INT(ZEDIT_MAIN_MENU, OLC_MODE(dx));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3001"));
+  TEST_ASSERT_EQUAL_STRING("Test Zone", zone_table[1].name);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)rY, zone_table[1].cmd[1].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+
+  /* Builder fixes row 1 to unconditional (if=0) and retries save: now succeeds. */
+  feed_zedit(dx, "e");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "o");
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "3002");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+  TEST_ASSERT_NULL(dx->olc);
+
+  TEST_ASSERT_EQUAL_STRING("Renamed Zone", zone_table[1].name);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)rY, zone_table[1].cmd[1].arg3);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)rX, zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
+/* 77. Zone-65 layout refuses conditional G before foreign O(if=1) while allowing conditional T */
+static void test_zedit_zone65_refuses_conditional_g_before_foreign_o_but_allows_t(void)
+{
+  struct descriptor_data *dx = make_builder("RoomXZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  mob_rnum mKeeper = real_mobile(3000);
+  obj_rnum oKey = real_object(3000);
+  obj_rnum oTreasure = real_object(3001);
+
+  /* M(keeper, X) -> E(key, if=1) -> O(treasure, Y, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mKeeper; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'E'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oKey; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = WEAR_HOLD;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = oTreasure; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rY;
+  zone_table[1].cmd[3].command = 'S';
+
+  /* Conditional G after E(key) conflicts with O(treasure, Y, if=1). */
+  open_zedit_from_live(dx, 3000);
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "2");
+  feed_zedit(dx, "g");
+  feed_zedit(dx, "y");
+  feed_zedit(dx, "3002");
+  feed_zedit(dx, "1");
+
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+  TEST_ASSERT_NOT_NULL(dx->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3001"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "earlier"));
+  TEST_ASSERT_NULL(strstr(out_buf, "unconditional"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+
+  /* Repositioning G earlier (row 1, before E(key)) saves cleanly. */
+  feed_zedit(dx, "d");
+  feed_zedit(dx, "2");
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "g");
+  feed_zedit(dx, "y");
+  feed_zedit(dx, "3002");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+  TEST_ASSERT_NULL(dx->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+
+  /* Control: conditional T(OBJ) after E(key) preserves last_cmd and must still save. */
+  open_zedit_from_live(dx, 3000);
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "3");
+  feed_zedit(dx, "t");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "3000");
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+  TEST_ASSERT_NULL(dx->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+}
+
+/* 78. Zone-292 M-before-foreign-E and Zone-264 unconditional-G-past-foreign-M both refuse save */
+static void test_zedit_refuses_foreign_mob_register_conflicts_zone292_and_zone264(void)
+{
+  struct descriptor_data *dx = make_builder("RoomXZedit");
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+  obj_rnum o2 = real_object(3002);
+
+  /* Part A (Zone 292): M(Leonna, X) -> O(Y, if=1) -> O(Y, if=1) -> E(gear, X, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = o0; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rY;
+  zone_table[1].cmd[3].command = 'E'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = o2; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = WEAR_BODY;
+  zone_table[1].cmd[4].command = 'S';
+
+  /* Inserting conditional M at row 2 of Y (directly before Leonna's E) is refused. */
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "n");
+  feed_zedit(dy, "2");
+  feed_zedit(dy, "m");
+  feed_zedit(dy, "y");
+  feed_zedit(dy, "3001");
+  feed_zedit(dy, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+
+  /* Inserting unconditional M at row 1 of Y (between Y's two O's, still before Leonna's E) is also refused. */
+  feed_zedit(dy, "d");
+  feed_zedit(dy, "2");
+  feed_zedit(dy, "n");
+  feed_zedit(dy, "1");
+  feed_zedit(dy, "m");
+  feed_zedit(dy, "n");
+  feed_zedit(dy, "3001");
+  feed_zedit(dy, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "n");
+  TEST_ASSERT_NULL(dy->olc);
+
+  /* Part B (Zone 264): M(Firshee, X) -> E(amulet, if=1) -> M(Wailer, Y, if=1) -> E(ring, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'E'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = o0; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = WEAR_NECK_1;
+  zone_table[1].cmd[2].command = 'M'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = m1; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rY;
+  zone_table[1].cmd[3].command = 'E'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = o1; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = WEAR_FINGER_R;
+  zone_table[1].cmd[4].command = 'S';
+
+  /* Unconditional G added to Firshee must NOT advance past foreign M(Wailer, if=1) onto Wailer. */
+  open_zedit_from_live(dx, 3000);
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "2");
+  feed_zedit(dx, "g");
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "3002");
+  feed_zedit(dx, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+  TEST_ASSERT_NOT_NULL(dx->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3001"));
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "n");
+  TEST_ASSERT_NULL(dx->olc);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -3692,5 +4258,15 @@ int main(void)
   RUN_TEST(test_zedit_room_grouping_ignores_zero_cap_container_load);
   RUN_TEST(test_zedit_room_grouping_ignores_cap_exhausted_container_load);
   RUN_TEST(test_zedit_unconditional_insert_skips_foreign_conditional_chain);
+  RUN_TEST(test_zedit_cap_only_edit_preserves_dependent_cmd_ids_on_delete);
+  RUN_TEST(test_zedit_room_grouping_nested_p_removal_keeps_surviving_container_count);
+  RUN_TEST(test_zedit_room_grouping_cap_failure_preserves_load_owner_for_uncond_tv);
+  RUN_TEST(test_zedit_room_grouping_counts_definite_ge_and_p_loads);
+  RUN_TEST(test_zedit_room_grouping_skips_conditional_r_after_failed_predecessor);
+  RUN_TEST(test_zedit_converting_e_to_t_ignores_unrelated_room_delete_at_old_wear_slot);
+  RUN_TEST(test_zedit_draft_delete_detaches_reparented_dependents_safely);
+  RUN_TEST(test_zedit_conditional_insert_before_foreign_chain_refuses_save_and_keeps_draft);
+  RUN_TEST(test_zedit_zone65_refuses_conditional_g_before_foreign_o_but_allows_t);
+  RUN_TEST(test_zedit_refuses_foreign_mob_register_conflicts_zone292_and_zone264);
   return UNITY_END();
 }

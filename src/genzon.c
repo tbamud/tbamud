@@ -33,12 +33,19 @@ void zone_room_group_init(struct zone_room_group_state *st)
   st->mob_room = NOWHERE;
   st->tmob_room = NOWHERE;
   st->tobj_room = NOWHERE;
+  st->last_mob_cmd_room = NOWHERE;
+  st->last_tmob_cmd_room = NOWHERE;
+  st->last_tobj_cmd_room = NOWHERE;
+  st->last_cmd = ZRG_NO;
+  st->has_mob = ZRG_NO;
+  st->tmob_state = ZRG_NO;
+  st->tobj_state = ZRG_NO;
   st->obj_rooms = NULL;
   st->num_obj_rooms = 0;
   st->cap_obj_rooms = 0;
-  st->obj_counts = NULL;
-  st->num_obj_counts = 0;
-  st->cap_obj_counts = 0;
+  st->mobs = NULL;
+  st->num_mobs = 0;
+  st->cap_mobs = 0;
 }
 
 void zone_room_group_free(struct zone_room_group_state *st)
@@ -47,57 +54,81 @@ void zone_room_group_free(struct zone_room_group_state *st)
   st->obj_rooms = NULL;
   st->num_obj_rooms = 0;
   st->cap_obj_rooms = 0;
-  free(st->obj_counts);
-  st->obj_counts = NULL;
-  st->num_obj_counts = 0;
-  st->cap_obj_counts = 0;
+  free(st->mobs);
+  st->mobs = NULL;
+  st->num_mobs = 0;
+  st->cap_mobs = 0;
 }
 
-static int zone_room_group_get_min_count(const struct zone_room_group_state *st,
-                                         int obj_rnum)
+static enum zone_room_group_tri
+zrg_state_set(enum zone_room_group_tri cur, enum zone_room_group_tri val)
+{
+  if (cur == ZRG_YES || val == ZRG_YES)
+    return ZRG_YES;
+  return (cur == ZRG_MAYBE || val == ZRG_MAYBE) ? ZRG_MAYBE : ZRG_NO;
+}
+
+static enum zone_room_group_tri
+zrg_state_clear(enum zone_room_group_tri cur, bool maybe_cond)
+{
+  if (!maybe_cond || cur == ZRG_NO)
+    return ZRG_NO;
+  return ZRG_MAYBE;
+}
+
+static void zone_room_group_count_objs(const struct zone_room_group_state *st,
+                                       int obj_rnum,
+                                       int *min_live, int *max_live)
 {
   int i;
 
-  for (i = 0; i < st->num_obj_counts; i++) {
-    if (st->obj_counts[i].obj_rnum == obj_rnum)
-      return st->obj_counts[i].min_count;
-  }
-  return 0;
-}
-
-static void zone_room_group_adj_min_count(struct zone_room_group_state *st,
-                                          int obj_rnum, int delta)
-{
-  int i;
-
-  for (i = 0; i < st->num_obj_counts; i++) {
-    if (st->obj_counts[i].obj_rnum == obj_rnum) {
-      int next = st->obj_counts[i].min_count + delta;
-      st->obj_counts[i].min_count = next > 0 ? next : 0;
-      return;
+  *min_live = 0;
+  *max_live = 0;
+  for (i = 0; i < st->num_obj_rooms; i++) {
+    if (st->obj_rooms[i].alive && st->obj_rooms[i].obj_rnum == obj_rnum) {
+      (*max_live)++;
+      if (!st->obj_rooms[i].uncertain)
+        (*min_live)++;
     }
   }
-  if (delta <= 0)
-    return;
+}
 
-  if (st->num_obj_counts >= st->cap_obj_counts) {
-    int new_cap = st->cap_obj_counts ? st->cap_obj_counts * 2 : 16;
-    RECREATE(st->obj_counts, struct zone_room_group_count, new_cap);
-    st->cap_obj_counts = new_cap;
+static void zone_room_group_count_mobs(const struct zone_room_group_state *st,
+                                       int mob_rnum,
+                                       int *min_live, int *max_live)
+{
+  int i;
+
+  *min_live = 0;
+  *max_live = 0;
+  for (i = 0; i < st->num_mobs; i++) {
+    if (st->mobs[i].mob_rnum == mob_rnum) {
+      (*max_live)++;
+      if (!st->mobs[i].uncertain)
+        (*min_live)++;
+    }
   }
-  st->obj_counts[st->num_obj_counts].obj_rnum = obj_rnum;
-  st->obj_counts[st->num_obj_counts].min_count = delta;
-  st->num_obj_counts++;
+}
+
+static void zone_room_group_record_mob(struct zone_room_group_state *st,
+                                       int mob_rnum, bool uncertain)
+{
+  if (st->num_mobs >= st->cap_mobs) {
+    int new_cap = st->cap_mobs ? st->cap_mobs * 2 : 16;
+    RECREATE(st->mobs, struct zone_room_group_mob, new_cap);
+    st->cap_mobs = new_cap;
+  }
+  st->mobs[st->num_mobs].mob_rnum = mob_rnum;
+  st->mobs[st->num_mobs].uncertain = uncertain;
+  st->num_mobs++;
 }
 
 static int zone_room_group_record_obj(struct zone_room_group_state *st,
                                       int obj_rnum, room_rnum room,
-                                      int parent, bool on_floor)
+                                      int parent, bool on_floor,
+                                      bool uncertain)
 {
   int idx;
-
-  if (room == NOWHERE)
-    return -1;
 
   if (st->num_obj_rooms >= st->cap_obj_rooms) {
     int new_cap = st->cap_obj_rooms ? st->cap_obj_rooms * 2 : 16;
@@ -110,30 +141,58 @@ static int zone_room_group_record_obj(struct zone_room_group_state *st,
   st->obj_rooms[idx].parent = parent;
   st->obj_rooms[idx].on_floor = on_floor;
   st->obj_rooms[idx].alive = TRUE;
+  st->obj_rooms[idx].uncertain = uncertain;
   return idx;
 }
 
 static void zone_room_group_remove_floor_obj(struct zone_room_group_state *st,
-                                             int obj_rnum, room_rnum room)
+                                             int obj_rnum, room_rnum room,
+                                             bool maybe_cond)
 {
   int i, j;
 
+  if (room == NOWHERE)
+    return;
+
   /* Remove the oldest surviving floor instance in room, matching reset_zone()'s
    * get_obj_in_list_num(arg2, world[arg1].contents), and cascade removal to
-   * any nested P contents inside it (mirroring extract_obj()). */
+   * any nested P contents inside it (mirroring extract_obj()).  When R itself
+   * is gated on an uncertain predecessor or hits an uncertain floor instance,
+   * keep surviving instances alive (so P doesn't drift off a container that
+   * may still exist) while marking the first affected definite candidate and
+   * its nested children uncertain so min_live stays a sound lower bound. */
   for (i = 0; i < st->num_obj_rooms; i++) {
     if (st->obj_rooms[i].alive &&
         st->obj_rooms[i].on_floor &&
         st->obj_rooms[i].obj_rnum == obj_rnum &&
         st->obj_rooms[i].room == room) {
-      st->obj_rooms[i].alive = FALSE;
-      zone_room_group_adj_min_count(st, st->obj_rooms[i].obj_rnum, -1);
-      for (j = i + 1; j < st->num_obj_rooms; j++) {
-        if (st->obj_rooms[j].alive &&
-            st->obj_rooms[j].parent >= 0 &&
-            !st->obj_rooms[st->obj_rooms[j].parent].alive) {
-          st->obj_rooms[j].alive = FALSE;
-          zone_room_group_adj_min_count(st, st->obj_rooms[j].obj_rnum, -1);
+      if (!maybe_cond && !st->obj_rooms[i].uncertain) {
+        st->obj_rooms[i].alive = FALSE;
+        for (j = i + 1; j < st->num_obj_rooms; j++) {
+          if (st->obj_rooms[j].alive &&
+              st->obj_rooms[j].parent >= 0 &&
+              !st->obj_rooms[st->obj_rooms[j].parent].alive)
+            st->obj_rooms[j].alive = FALSE;
+        }
+        return;
+      }
+
+      /* Uncertain removal: degrade the first definite matching floor instance
+       * (if any) and its nested children to uncertain rather than marking dead. */
+      for (; i < st->num_obj_rooms; i++) {
+        if (st->obj_rooms[i].alive &&
+            st->obj_rooms[i].on_floor &&
+            st->obj_rooms[i].obj_rnum == obj_rnum &&
+            st->obj_rooms[i].room == room &&
+            !st->obj_rooms[i].uncertain) {
+          st->obj_rooms[i].uncertain = TRUE;
+          for (j = i + 1; j < st->num_obj_rooms; j++) {
+            if (st->obj_rooms[j].alive &&
+                st->obj_rooms[j].parent >= 0 &&
+                st->obj_rooms[st->obj_rooms[j].parent].uncertain)
+              st->obj_rooms[j].uncertain = TRUE;
+          }
+          return;
         }
       }
       return;
@@ -141,89 +200,302 @@ static void zone_room_group_remove_floor_obj(struct zone_room_group_state *st,
   }
 }
 
-static int zone_room_group_find_obj(const struct zone_room_group_state *st,
-                                    int obj_rnum)
-{
-  int i;
-
-  /* reset_zone()'s P resolves arg3 via get_obj_num(), which finds the most
-   * recently loaded surviving instance. */
-  for (i = st->num_obj_rooms - 1; i >= 0; i--) {
-    if (st->obj_rooms[i].alive && st->obj_rooms[i].obj_rnum == obj_rnum)
-      return i;
-  }
-  return -1;
-}
-
-/* Classify which room owns cmd while mirroring reset_zone()'s mob/tmob/tobj
- * registers and surviving container instances (including nested R removals)
- * so G/E, P (resolved via P.arg3's latest surviving load room when known),
- * and MOB/OBJ T/V stay grouped with their owning load rather than drifting
- * onto whatever room preceded them. */
+/* Classify which room owns cmd while mirroring reset_zone()'s last_cmd,
+ * mob/tmob/tobj registers, global load counts, and surviving container
+ * instances (including nested R removals) so G/E, P (resolved via P.arg3's
+ * latest surviving load room when known), and MOB/OBJ T/V stay grouped with
+ * their owning load rather than drifting onto whatever room preceded them. */
 room_rnum zone_room_group_step(struct zone_room_group_state *st,
                                const struct reset_com *cmd)
 {
   room_rnum owner;
-  int parent_idx;
+  bool maybe_cond;
+  enum zone_room_group_tri next_ok;
+
+  /* Mirror reset_zone(): a command gated on a definitely failed predecessor is
+   * skipped without mutating registers or world counts. */
+  if (cmd->if_flag && st->last_cmd == ZRG_NO) {
+    switch (cmd->command) {
+    case 'M':
+      st->cmd_room = (room_rnum)cmd->arg3;
+      st->last_mob_cmd_room = st->cmd_room;
+      st->last_tmob_cmd_room = st->cmd_room;
+      st->last_tobj_cmd_room = NOWHERE;
+      return st->cmd_room;
+    case 'O':
+      st->cmd_room = (room_rnum)cmd->arg3;
+      st->last_tmob_cmd_room = NOWHERE;
+      st->last_tobj_cmd_room = st->cmd_room;
+      return st->cmd_room;
+    case 'G':
+    case 'E':
+      if (st->last_mob_cmd_room != NOWHERE)
+        owner = st->last_mob_cmd_room;
+      else if (st->mob_room != NOWHERE)
+        owner = st->mob_room;
+      else
+        owner = st->cmd_room;
+      st->last_tmob_cmd_room = NOWHERE;
+      st->last_tobj_cmd_room = owner;
+      return owner;
+    case 'P':
+      owner = (st->last_tobj_cmd_room != NOWHERE)
+                ? st->last_tobj_cmd_room
+                : st->cmd_room;
+      st->last_tmob_cmd_room = NOWHERE;
+      st->last_tobj_cmd_room = owner;
+      return owner;
+    case 'T':
+    case 'V':
+      if (cmd->arg1 == MOB_TRIGGER && st->last_tmob_cmd_room != NOWHERE)
+        return st->last_tmob_cmd_room;
+      if (cmd->arg1 == OBJ_TRIGGER && st->last_tobj_cmd_room != NOWHERE)
+        return st->last_tobj_cmd_room;
+      st->cmd_room = (room_rnum)cmd->arg3;
+      return st->cmd_room;
+    case 'D':
+    case 'R':
+      st->cmd_room = (room_rnum)cmd->arg1;
+      st->last_tmob_cmd_room = NOWHERE;
+      st->last_tobj_cmd_room = NOWHERE;
+      return st->cmd_room;
+    default:
+      return st->cmd_room;
+    }
+  }
+
+  maybe_cond = (cmd->if_flag && st->last_cmd == ZRG_MAYBE);
+  next_ok = maybe_cond ? ZRG_MAYBE : ZRG_YES;
 
   switch (cmd->command) {
+  case '*':
+    st->last_cmd = ZRG_NO;
+    return st->cmd_room;
   case 'M':
-    st->cmd_room = (room_rnum)cmd->arg3;
-    st->mob_room = st->cmd_room;
-    st->tmob_room = st->cmd_room;
-    st->tobj_room = NOWHERE;
-    return st->cmd_room;
-  case 'O':
-    st->cmd_room = (room_rnum)cmd->arg3;
-    st->tmob_room = NOWHERE;
-    st->tobj_room = st->cmd_room;
-    if (zone_room_group_get_min_count(st, cmd->arg1) < cmd->arg2) {
-      zone_room_group_record_obj(st, cmd->arg1, st->cmd_room, -1, TRUE);
-      if (!cmd->if_flag)
-        zone_room_group_adj_min_count(st, cmd->arg1, 1);
+    {
+      int min_mobs, max_mobs;
+
+      st->cmd_room = (room_rnum)cmd->arg3;
+      st->last_mob_cmd_room = st->cmd_room;
+      st->last_tmob_cmd_room = st->cmd_room;
+      st->last_tobj_cmd_room = NOWHERE;
+
+      zone_room_group_count_mobs(st, cmd->arg1, &min_mobs, &max_mobs);
+      if (min_mobs < cmd->arg2) {
+        bool uncertain = maybe_cond || (max_mobs >= cmd->arg2);
+        enum zone_room_group_tri res = uncertain ? ZRG_MAYBE : ZRG_YES;
+
+        zone_room_group_record_mob(st, cmd->arg1, uncertain);
+        st->mob_room = st->cmd_room;
+        st->tmob_room = st->cmd_room;
+        st->has_mob = zrg_state_set(st->has_mob, res);
+        st->tmob_state = zrg_state_set(st->tmob_state, res);
+        st->last_cmd = res;
+      } else {
+        /* Cap failure preserves mob/tmob in reset_zone() and sets last_cmd = 0. */
+        st->last_cmd = ZRG_NO;
+      }
+
+      if (!maybe_cond) {
+        st->tobj_room = NOWHERE;
+        st->tobj_state = ZRG_NO;
+      } else {
+        st->tobj_state = zrg_state_clear(st->tobj_state, TRUE);
+      }
+      return st->cmd_room;
     }
-    return st->cmd_room;
+  case 'O':
+    {
+      int min_objs, max_objs;
+
+      st->cmd_room = (room_rnum)cmd->arg3;
+      st->last_tmob_cmd_room = NOWHERE;
+      st->last_tobj_cmd_room = st->cmd_room;
+
+      zone_room_group_count_objs(st, cmd->arg1, &min_objs, &max_objs);
+      if (min_objs < cmd->arg2) {
+        bool uncertain = maybe_cond || (max_objs >= cmd->arg2);
+        enum zone_room_group_tri res = uncertain ? ZRG_MAYBE : ZRG_YES;
+
+        zone_room_group_record_obj(st, cmd->arg1, st->cmd_room, -1,
+                                   st->cmd_room != NOWHERE, uncertain);
+        st->tobj_room = st->cmd_room;
+        st->tobj_state = zrg_state_set(st->tobj_state, res);
+        st->last_cmd = res;
+      } else {
+        /* Cap failure preserves tobj in reset_zone() and sets last_cmd = 0. */
+        st->last_cmd = ZRG_NO;
+      }
+
+      if (!maybe_cond) {
+        st->tmob_room = NOWHERE;
+        st->tmob_state = ZRG_NO;
+      } else {
+        st->tmob_state = zrg_state_clear(st->tmob_state, TRUE);
+      }
+      return st->cmd_room;
+    }
   case 'G':
   case 'E':
-    owner = (st->mob_room != NOWHERE) ? st->mob_room : st->cmd_room;
-    st->tmob_room = NOWHERE;
-    st->tobj_room = owner;
-    if (zone_room_group_get_min_count(st, cmd->arg1) < cmd->arg2)
-      zone_room_group_record_obj(st, cmd->arg1, owner, -1, FALSE);
-    return owner;
+    {
+      int min_objs, max_objs;
+      bool wear_ok;
+      bool clear_maybe;
+
+      owner = (st->mob_room != NOWHERE) ? st->mob_room : st->cmd_room;
+      if (st->has_mob == ZRG_NO) {
+        st->last_cmd = ZRG_NO;
+        return owner;
+      }
+
+      st->last_tmob_cmd_room = NOWHERE;
+      st->last_tobj_cmd_room = owner;
+      wear_ok = (cmd->command == 'G' ||
+                 (cmd->arg3 >= 0 && cmd->arg3 < NUM_WEARS));
+
+      zone_room_group_count_objs(st, cmd->arg1, &min_objs, &max_objs);
+      if (min_objs < cmd->arg2 && wear_ok) {
+        bool uncertain = maybe_cond || (st->has_mob == ZRG_MAYBE) ||
+                         (max_objs >= cmd->arg2);
+        enum zone_room_group_tri res = uncertain ? ZRG_MAYBE : ZRG_YES;
+
+        zone_room_group_record_obj(st, cmd->arg1, owner, -1, FALSE, uncertain);
+        st->tobj_room = owner;
+        st->tobj_state = zrg_state_set(st->tobj_state, res);
+        st->last_cmd = res;
+      } else {
+        st->last_cmd = ZRG_NO;
+      }
+
+      clear_maybe = maybe_cond || (st->has_mob == ZRG_MAYBE);
+      if (!clear_maybe) {
+        st->tmob_room = NOWHERE;
+        st->tmob_state = ZRG_NO;
+      } else {
+        st->tmob_state = zrg_state_clear(st->tmob_state, TRUE);
+      }
+      return owner;
+    }
   case 'P':
-    parent_idx = zone_room_group_find_obj(st, cmd->arg3);
-    if (parent_idx >= 0)
-      owner = st->obj_rooms[parent_idx].room;
-    else
-      owner = (cmd->if_flag && st->tobj_room != NOWHERE)
-                ? st->tobj_room
-                : st->cmd_room;
-    st->tmob_room = NOWHERE;
-    st->tobj_room = owner;
-    if (zone_room_group_get_min_count(st, cmd->arg1) < cmd->arg2)
-      zone_room_group_record_obj(st, cmd->arg1, owner, parent_idx, FALSE);
-    return owner;
+    {
+      int j, newest_idx = -1, cascade_parent = -1;
+      bool has_definite_parent = FALSE, parent_ambiguous = FALSE;
+      int min_objs, max_objs;
+
+      /* reset_zone()'s P resolves arg3 via get_obj_num(), which finds the most
+       * recently loaded surviving instance.  If that newest match is uncertain,
+       * keep cascade_parent as -1 so R on an outer container cannot falsely
+       * cascade-kill an object that may land in an older definite copy. */
+      for (j = st->num_obj_rooms - 1; j >= 0; j--) {
+        if (st->obj_rooms[j].alive && st->obj_rooms[j].obj_rnum == cmd->arg3) {
+          if (newest_idx < 0)
+            newest_idx = j;
+          if (!st->obj_rooms[j].uncertain) {
+            if (!parent_ambiguous)
+              cascade_parent = j;
+            has_definite_parent = TRUE;
+            break;
+          }
+          parent_ambiguous = TRUE;
+        }
+      }
+
+      if (newest_idx >= 0 && st->obj_rooms[newest_idx].room != NOWHERE)
+        owner = st->obj_rooms[newest_idx].room;
+      else
+        owner = (cmd->if_flag && st->tobj_room != NOWHERE)
+                  ? st->tobj_room
+                  : st->cmd_room;
+
+      st->last_tmob_cmd_room = NOWHERE;
+      st->last_tobj_cmd_room = owner;
+
+      zone_room_group_count_objs(st, cmd->arg1, &min_objs, &max_objs);
+      if (min_objs < cmd->arg2) {
+        bool uncertain = maybe_cond || !has_definite_parent ||
+                         (max_objs >= cmd->arg2);
+        enum zone_room_group_tri res = uncertain ? ZRG_MAYBE : ZRG_YES;
+        bool clear_maybe = maybe_cond || !has_definite_parent;
+
+        zone_room_group_record_obj(st, cmd->arg1, owner, cascade_parent, FALSE,
+                                   uncertain);
+        st->tobj_room = owner;
+        st->tobj_state = zrg_state_set(st->tobj_state, res);
+        st->last_cmd = res;
+        if (!clear_maybe) {
+          st->tmob_room = NOWHERE;
+          st->tmob_state = ZRG_NO;
+        } else {
+          st->tmob_state = zrg_state_clear(st->tmob_state, TRUE);
+        }
+      } else {
+        st->last_cmd = ZRG_NO;
+        if (!maybe_cond) {
+          st->tmob_room = NOWHERE;
+          st->tmob_state = ZRG_NO;
+        } else {
+          st->tmob_state = zrg_state_clear(st->tmob_state, TRUE);
+        }
+      }
+      return owner;
+    }
   case 'T':
   case 'V':
-    if (cmd->arg1 == MOB_TRIGGER && st->tmob_room != NOWHERE)
-      return st->tmob_room;
-    if (cmd->arg1 == OBJ_TRIGGER && st->tobj_room != NOWHERE)
-      return st->tobj_room;
+    if (cmd->arg1 == MOB_TRIGGER) {
+      if (st->tmob_state == ZRG_YES)
+        st->last_cmd = next_ok;
+      else if (st->tmob_state == ZRG_MAYBE && st->last_cmd == ZRG_NO)
+        st->last_cmd = ZRG_MAYBE;
+      if (st->tmob_room != NOWHERE)
+        return st->tmob_room;
+    } else if (cmd->arg1 == OBJ_TRIGGER) {
+      if (st->tobj_state == ZRG_YES)
+        st->last_cmd = next_ok;
+      else if (st->tobj_state == ZRG_MAYBE && st->last_cmd == ZRG_NO)
+        st->last_cmd = ZRG_MAYBE;
+      if (st->tobj_room != NOWHERE)
+        return st->tobj_room;
+    } else if (cmd->arg1 == WLD_TRIGGER) {
+      if ((room_rnum)cmd->arg3 != NOWHERE && (room_rnum)cmd->arg3 <= top_of_world)
+        st->last_cmd = next_ok;
+      else
+        st->last_cmd = ZRG_NO;
+    }
     st->cmd_room = (room_rnum)cmd->arg3;
     return st->cmd_room;
   case 'D':
     st->cmd_room = (room_rnum)cmd->arg1;
-    st->tmob_room = NOWHERE;
-    st->tobj_room = NOWHERE;
+    st->last_tmob_cmd_room = NOWHERE;
+    st->last_tobj_cmd_room = NOWHERE;
+    if (!maybe_cond) {
+      st->tmob_room = NOWHERE;
+      st->tmob_state = ZRG_NO;
+      st->tobj_room = NOWHERE;
+      st->tobj_state = ZRG_NO;
+    } else {
+      st->tmob_state = zrg_state_clear(st->tmob_state, TRUE);
+      st->tobj_state = zrg_state_clear(st->tobj_state, TRUE);
+    }
+    st->last_cmd = next_ok;
     return st->cmd_room;
   case 'R':
     st->cmd_room = (room_rnum)cmd->arg1;
-    st->tmob_room = NOWHERE;
-    st->tobj_room = NOWHERE;
-    zone_room_group_remove_floor_obj(st, cmd->arg2, st->cmd_room);
+    st->last_tmob_cmd_room = NOWHERE;
+    st->last_tobj_cmd_room = NOWHERE;
+    zone_room_group_remove_floor_obj(st, cmd->arg2, st->cmd_room, maybe_cond);
+    if (!maybe_cond) {
+      st->tmob_room = NOWHERE;
+      st->tmob_state = ZRG_NO;
+      st->tobj_room = NOWHERE;
+      st->tobj_state = ZRG_NO;
+    } else {
+      st->tmob_state = zrg_state_clear(st->tmob_state, TRUE);
+      st->tobj_state = zrg_state_clear(st->tobj_state, TRUE);
+    }
+    st->last_cmd = next_ok;
     return st->cmd_room;
   default:
+    st->last_cmd = ZRG_NO;
     return st->cmd_room;
   }
 }

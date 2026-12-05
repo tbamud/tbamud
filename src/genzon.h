@@ -12,17 +12,24 @@
 #ifndef _GENZON_H_
 #define _GENZON_H_
 
+enum zone_room_group_tri {
+  ZRG_NO = 0,
+  ZRG_YES,
+  ZRG_MAYBE
+};
+
 struct zone_room_group_obj {
   int obj_rnum;
   room_rnum room;
   int parent;
   bool on_floor;
   bool alive;
+  bool uncertain;
 };
 
-struct zone_room_group_count {
-  int obj_rnum;
-  int min_count;
+struct zone_room_group_mob {
+  int mob_rnum;
+  bool uncertain;
 };
 
 struct zone_room_group_state {
@@ -30,12 +37,19 @@ struct zone_room_group_state {
   room_rnum mob_room;
   room_rnum tmob_room;
   room_rnum tobj_room;
+  room_rnum last_mob_cmd_room;
+  room_rnum last_tmob_cmd_room;
+  room_rnum last_tobj_cmd_room;
+  enum zone_room_group_tri last_cmd;
+  enum zone_room_group_tri has_mob;
+  enum zone_room_group_tri tmob_state;
+  enum zone_room_group_tri tobj_state;
   struct zone_room_group_obj *obj_rooms;
   int num_obj_rooms;
   int cap_obj_rooms;
-  struct zone_room_group_count *obj_counts;
-  int num_obj_counts;
-  int cap_obj_counts;
+  struct zone_room_group_mob *mobs;
+  int num_mobs;
+  int cap_mobs;
 };
 
 void zone_room_group_init(struct zone_room_group_state *st);

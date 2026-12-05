@@ -26,7 +26,7 @@
 /* local functions */
 static int start_change_command(struct descriptor_data *d, int pos);
 static void zedit_new_zone(struct char_data *ch, zone_vnum vzone_num, room_vnum bottom, room_vnum top);
-static void zedit_save_internally(struct descriptor_data *d);
+static bool zedit_save_internally(struct descriptor_data *d);
 static int zedit_save_to_disk(int zone_num);
 static void zedit_disp_menu(struct descriptor_data *d);
 static void zedit_disp_comtype(struct descriptor_data *d);
@@ -304,18 +304,27 @@ static void zedit_detach_obj_dependents(struct reset_com *cmds, int pos,
   free(del_containers);
 }
 
-static void zedit_detach_dependent_cmd_ids(struct reset_com *cmds, int pos,
-                                           char new_cmd)
+/* Detach cmd_id from dependents when a row's command type changes (including
+ * newly inserted 'N' rows becoming a load).  For an existing 'O' row, detach
+ * only immediate OBJ_TRIGGER T/V rather than P(* -> old_obj) chains, because
+ * those P rows still name old_obj in arg3 and must stay reconciled if old_obj
+ * is deleted live. */
+static void zedit_detach_on_type_change(struct descriptor_data *d, char new_cmd)
 {
-  char old_cmd = cmds[pos].command;
-  int had_id = (cmds[pos].cmd_id != 0);
+  struct reset_com *cmds = OLC_ZONE(d)->cmd;
+  int pos = OLC_VAL(d);
+  char old_cmd = OLC(d)->zedit_edit_cmd;
+  int had_id = (OLC(d)->zedit_edit_id != 0);
 
   if (had_id) {
-    if (old_cmd == 'M')
+    if (old_cmd == 'M') {
       zedit_detach_mob_dependents(cmds, pos);
-    else if (old_cmd == 'O' || old_cmd == 'G' ||
-             old_cmd == 'E' || old_cmd == 'P')
-      zedit_detach_obj_dependents(cmds, pos, TRUE, cmds[pos].arg1);
+    } else if (old_cmd == 'G' || old_cmd == 'E' || old_cmd == 'P') {
+      obj_rnum old_obj = real_object(OLC(d)->zedit_edit_arg1_vnum);
+      zedit_detach_obj_dependents(cmds, pos, old_obj != NOTHING, old_obj);
+    } else if (old_cmd == 'O') {
+      zedit_detach_obj_dependents(cmds, pos, FALSE, NOTHING);
+    }
   }
 
   if (new_cmd == 'M' && !(had_id && old_cmd == 'M'))
@@ -324,6 +333,22 @@ static void zedit_detach_dependent_cmd_ids(struct reset_com *cmds, int pos,
             new_cmd == 'E' || new_cmd == 'P') &&
            !(had_id && (old_cmd == 'O' || old_cmd == 'G' ||
                         old_cmd == 'E' || old_cmd == 'P')))
+    zedit_detach_obj_dependents(cmds, pos, FALSE, NOTHING);
+}
+
+/* Detach cmd_id from draft dependents whose owner changes when cmds[pos] is
+ * deleted in ZEDIT_DELETE_ENTRY.  For 'O', detach only immediate OBJ_TRIGGER
+ * T/V so following P(* -> old_obj) chains stay reconciled if old_obj is later
+ * deleted live. */
+static void zedit_detach_deleted_row_dependents(struct reset_com *cmds, int pos)
+{
+  char old_cmd = cmds[pos].command;
+
+  if (old_cmd == 'M')
+    zedit_detach_mob_dependents(cmds, pos);
+  else if (old_cmd == 'G' || old_cmd == 'E' || old_cmd == 'P')
+    zedit_detach_obj_dependents(cmds, pos, TRUE, cmds[pos].arg1);
+  else if (old_cmd == 'O')
     zedit_detach_obj_dependents(cmds, pos, FALSE, NOTHING);
 }
 
@@ -780,9 +805,309 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
   return FALSE;
 }
 
+static int zedit_cmd_is_in_saved(unsigned long cmd_id,
+                                 const struct reset_com *saved,
+                                 int start_k, int num_saved)
+{
+  int k;
+
+  if (cmd_id == 0)
+    return FALSE;
+
+  for (k = start_k; k < num_saved; k++) {
+    if (saved[k].orig_cmd_id == cmd_id)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+/* Return TRUE if advancing an unconditional insert past foreign row f would
+ * change which mob, trigger target, or container entry binds to at reset. */
+static bool zedit_uncond_insert_blocked_by_foreign(const struct reset_com *entry,
+                                                   const struct reset_com *f)
+{
+  switch (entry->command) {
+  case 'G':
+  case 'E':
+    return (f->command == 'M');
+  case 'P':
+    if ((f->command == 'O' || f->command == 'G' ||
+         f->command == 'E' || f->command == 'P') &&
+        f->arg1 == entry->arg3)
+      return TRUE;
+    if (f->command == 'R' && f->arg2 == entry->arg3)
+      return TRUE;
+    return FALSE;
+  case 'T':
+  case 'V':
+    if ((entry->arg1 == MOB_TRIGGER || entry->arg1 == OBJ_TRIGGER) &&
+        (f->command == 'M' || f->command == 'O' || f->command == 'G' ||
+         f->command == 'E' || f->command == 'P' || f->command == 'D' ||
+         f->command == 'R'))
+      return TRUE;
+    return FALSE;
+  default:
+    return FALSE;
+  }
+}
+
+/* Return TRUE if placing entry directly before a foreign if_flag == 1 row
+ * could alter that foreign row's last_cmd outcome.  Validated conditional
+ * T/V/D/R keep last_cmd == 1 whenever they execute and are skipped when
+ * last_cmd == 0; unconditional rows and fallible loads (M/O/G/E/P) can alter
+ * last_cmd. */
+static bool zedit_insert_changes_last_cmd(const struct reset_com *entry)
+{
+  if (!entry->if_flag)
+    return TRUE;
+  if (entry->command == 'T' || entry->command == 'V' ||
+      entry->command == 'D' || entry->command == 'R')
+    return FALSE;
+  return TRUE;
+}
+
+/* Choose an insertion index in cmds[] for saved[k] (when it has no surviving
+ * live slot), checking that placement neither splits a foreign if_flag chain
+ * nor clobbers mob/tmob/tobj state read by a later foreign command.
+ * Returns the target index (>= 0), or -1 on conflict with *out_conflict_idx
+ * set to the conflicting foreign row index in cmds[]. */
+static int zedit_resolve_insert_pos(const struct reset_com *cmds,
+                                    const unsigned char *is_foreign,
+                                    const struct reset_com *saved,
+                                    int num_saved, int k, int last_live_pos,
+                                    int *out_conflict_idx)
+{
+  const struct reset_com *entry = &saved[k];
+  int ins_pos = last_live_pos + 1;
+  int j;
+
+  if (out_conflict_idx)
+    *out_conflict_idx = -1;
+
+  /* If inserting before any previous draft row, prefer the slot right
+   * before the next surviving draft row (when it is unconditional) rather
+   * than scattering the row to index 0 of the zone. */
+  if (last_live_pos < 0) {
+    int next_k;
+    for (next_k = k + 1; next_k < num_saved; next_k++) {
+      if (saved[next_k].orig_cmd_id != 0) {
+        int live_idx;
+        for (live_idx = 0; cmds[live_idx].command != 'S'; live_idx++) {
+          if (cmds[live_idx].cmd_id == saved[next_k].orig_cmd_id) {
+            if (!cmds[live_idx].if_flag)
+              ins_pos = live_idx;
+            break;
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  /* An unconditional new row must not split a foreign conditional chain
+   * hanging off the previous live command; advance past consecutive foreign
+   * if_flag == 1 rows unless doing so would clobber entry's own registers. */
+  if (!entry->if_flag) {
+    while (cmds[ins_pos].command != 'S' &&
+           cmds[ins_pos].if_flag &&
+           is_foreign[ins_pos]) {
+      if (zedit_uncond_insert_blocked_by_foreign(entry, &cmds[ins_pos]))
+        break;
+      ins_pos++;
+    }
+  }
+
+  /* 1. last_cmd conflict: entry cannot land directly in front of a foreign
+   *    if_flag == 1 row if entry can change last_cmd. */
+  if (cmds[ins_pos].command != 'S' &&
+      is_foreign[ins_pos] &&
+      cmds[ins_pos].if_flag &&
+      zedit_insert_changes_last_cmd(entry)) {
+    if (out_conflict_idx)
+      *out_conflict_idx = ins_pos;
+    return -1;
+  }
+
+  /* 2. mob register conflict: inserting M cannot land before any foreign G/E
+   *    that reads the earlier mob register (until overwritten by a loadable M). */
+  if (entry->command == 'M') {
+    for (j = ins_pos; cmds[j].command != 'S'; j++) {
+      if (cmds[j].command == 'M' && cmds[j].arg2 > 0)
+        break;
+      if (is_foreign[j] && (cmds[j].command == 'G' || cmds[j].command == 'E')) {
+        if (out_conflict_idx)
+          *out_conflict_idx = j;
+        return -1;
+      }
+    }
+  }
+
+  /* 3. tmob/tobj trigger-target conflict: M/O/G/E/P/D/R overwrite or clear
+   *    tmob and tobj, so they cannot land before a foreign MOB/OBJ T/V that
+   *    still reads those registers across any intervening T/V/'*' or
+   *    guaranteed zero-cap load that preserves the register. */
+  if (entry->command == 'M' || entry->command == 'O' ||
+      entry->command == 'G' || entry->command == 'E' ||
+      entry->command == 'P' || entry->command == 'D' ||
+      entry->command == 'R') {
+    bool check_tmob = TRUE, check_tobj = TRUE;
+
+    for (j = ins_pos; cmds[j].command != 'S' && (check_tmob || check_tobj); j++) {
+      char c = cmds[j].command;
+      if (c == 'T' || c == 'V') {
+        if (is_foreign[j] &&
+            ((cmds[j].arg1 == MOB_TRIGGER && check_tmob) ||
+             (cmds[j].arg1 == OBJ_TRIGGER && check_tobj))) {
+          if (out_conflict_idx)
+            *out_conflict_idx = j;
+          return -1;
+        }
+      } else if (c == '*') {
+        continue;
+      } else if (c == 'M') {
+        check_tobj = FALSE;
+        if (cmds[j].arg2 > 0)
+          check_tmob = FALSE;
+      } else if (c == 'O' || c == 'G' || c == 'E' || c == 'P') {
+        check_tmob = FALSE;
+        if (cmds[j].arg2 > 0)
+          check_tobj = FALSE;
+      } else {
+        break;
+      }
+    }
+  }
+
+  return ins_pos;
+}
+
+/* Pre-flight dry-run of in-place application on a shallow copy of the live
+ * command list so any cross-room dependency conflict aborts the save atomically
+ * before zone_table[znum].cmd is mutated, keeping the builder's draft open. */
+static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
+                                           zone_rnum znum,
+                                           const unsigned long *orig_ids,
+                                           int num_orig_ids,
+                                           const struct reset_com *saved,
+                                           const int *saved_draft_idx,
+                                           int num_saved)
+{
+  int live_count = count_commands(zone_table[znum].cmd);
+  int sim_cap = live_count + num_saved + 2;
+  struct reset_com *sim;
+  unsigned char *sim_foreign;
+  room_rnum *sim_room;
+  struct zone_room_group_state st;
+  int sim_len = 0, i, k, last_live_pos = -1;
+  bool ok = TRUE;
+
+  CREATE(sim, struct reset_com, sim_cap);
+  CREATE(sim_foreign, unsigned char, sim_cap);
+  CREATE(sim_room, room_rnum, sim_cap);
+
+  /* Classify live rows and copy surviving (non-removed) rows into sim[]. */
+  zone_room_group_init(&st);
+  for (i = 0; zone_table[znum].cmd[i].command != 'S'; i++) {
+    const struct reset_com *lcmd = &zone_table[znum].cmd[i];
+    room_rnum owner = zone_room_group_step(&st, lcmd);
+    int removed = FALSE;
+
+    if (lcmd->cmd_id != 0 && num_orig_ids > 0) {
+      int oi;
+      for (oi = 0; oi < num_orig_ids; oi++) {
+        if (orig_ids[oi] == lcmd->cmd_id) {
+          if (!zedit_cmd_is_in_saved(lcmd->cmd_id, saved, 0, num_saved))
+            removed = TRUE;
+          break;
+        }
+      }
+    }
+    if (removed)
+      continue;
+
+    sim[sim_len] = *lcmd;
+    sim_foreign[sim_len] = !zedit_cmd_is_in_saved(lcmd->cmd_id, saved, 0, num_saved);
+    sim_room[sim_len] = owner;
+    sim_len++;
+  }
+  zone_room_group_free(&st);
+  sim[sim_len].command = 'S';
+  sim_foreign[sim_len] = FALSE;
+  sim_room[sim_len] = NOWHERE;
+
+  for (k = 0; k < num_saved; k++) {
+    struct reset_com entry = saved[k];
+    unsigned long slot_id = entry.orig_cmd_id;
+    int placed = FALSE;
+
+    if (slot_id != 0) {
+      int live_idx;
+      for (live_idx = last_live_pos + 1; sim[live_idx].command != 'S'; live_idx++) {
+        if (sim[live_idx].cmd_id == slot_id) {
+          sim[live_idx] = entry;
+          sim[live_idx].cmd_id = slot_id;
+          sim_foreign[live_idx] = FALSE;
+          last_live_pos = live_idx;
+          placed = TRUE;
+          break;
+        }
+      }
+    }
+
+    if (!placed) {
+      int conflict_idx = -1;
+      int ins_pos = zedit_resolve_insert_pos(sim, sim_foreign, saved, num_saved,
+                                             k, last_live_pos, &conflict_idx);
+      if (ins_pos < 0) {
+        char ccmd = (conflict_idx >= 0) ? sim[conflict_idx].command : '?';
+        room_rnum croom = (conflict_idx >= 0) ? sim_room[conflict_idx] : NOWHERE;
+        int draft_row = saved_draft_idx ? saved_draft_idx[k] : k;
+
+        if (croom != NOWHERE && croom <= top_of_world)
+          write_to_output(d,
+            "\r\nCannot save: inserting '%c' at command %d conflicts with room %d's '%c' command.\r\n",
+            entry.command, draft_row, world[croom].number, ccmd);
+        else
+          write_to_output(d,
+            "\r\nCannot save: inserting '%c' at command %d conflicts with another room's '%c' command.\r\n",
+            entry.command, draft_row, ccmd);
+
+        if (entry.command == 'G' || entry.command == 'E')
+          write_to_output(d, "Try inserting it earlier in this room's command list.\r\n");
+        else if (entry.if_flag)
+          write_to_output(d, "Try making it unconditional (if-flag 'n') or inserting it at another position.\r\n");
+        else
+          write_to_output(d, "Try inserting it at another position.\r\n");
+
+        ok = FALSE;
+        break;
+      }
+
+      /* Splice entry into sim[] so subsequent inserts see the updated layout. */
+      memmove(&sim[ins_pos + 1], &sim[ins_pos],
+              (size_t)(sim_len - ins_pos + 1) * sizeof(*sim));
+      memmove(&sim_foreign[ins_pos + 1], &sim_foreign[ins_pos],
+              (size_t)(sim_len - ins_pos + 1) * sizeof(*sim_foreign));
+      memmove(&sim_room[ins_pos + 1], &sim_room[ins_pos],
+              (size_t)(sim_len - ins_pos + 1) * sizeof(*sim_room));
+      sim[ins_pos] = entry;
+      sim[ins_pos].cmd_id = 0;
+      sim_foreign[ins_pos] = FALSE;
+      sim_room[ins_pos] = real_room(OLC_NUM(d));
+      sim_len++;
+      last_live_pos = ins_pos;
+    }
+  }
+
+  free(sim_room);
+  free(sim_foreign);
+  free(sim);
+  return ok;
+}
+
 /* Apply validated room commands back into live zone_table[znum].cmd while
  * preserving the original live positions of surviving/edited rows (via
- * orig_cmd_id) so cross-room if_flag dependencies are not silently altered. */
+ * orig_cmd_id) so cross-room dependencies are not silently altered. */
 static void zedit_apply_saved_commands_in_place(zone_rnum znum,
                                                 const unsigned long *orig_ids,
                                                 int num_orig_ids,
@@ -795,14 +1120,7 @@ static void zedit_apply_saved_commands_in_place(zone_rnum znum,
   if (num_orig_ids > 0) {
     CREATE(remove_ids, unsigned long, num_orig_ids);
     for (i = 0; i < num_orig_ids; i++) {
-      int kept = FALSE;
-      for (k = 0; k < num_saved; k++) {
-        if (saved[k].orig_cmd_id == orig_ids[i]) {
-          kept = TRUE;
-          break;
-        }
-      }
-      if (!kept)
+      if (!zedit_cmd_is_in_saved(orig_ids[i], saved, 0, num_saved))
         remove_ids[num_remove++] = orig_ids[i];
     }
     if (num_remove > 0)
@@ -839,50 +1157,24 @@ static void zedit_apply_saved_commands_in_place(zone_rnum znum,
     }
 
     if (!placed) {
-      int ins_pos = last_live_pos + 1;
+      int live_len = count_commands(zone_table[znum].cmd);
+      unsigned char *is_foreign;
+      int ins_pos;
 
-      /* If inserting before any previous draft row, prefer the slot right
-       * before the next surviving draft row (when it is unconditional) rather
-       * than scattering the row to index 0 of the zone. */
-      if (last_live_pos < 0) {
-        int next_k;
-        for (next_k = k + 1; next_k < num_saved; next_k++) {
-          if (saved[next_k].orig_cmd_id != 0) {
-            int live_idx;
-            for (live_idx = 0; zone_table[znum].cmd[live_idx].command != 'S'; live_idx++) {
-              if (zone_table[znum].cmd[live_idx].cmd_id == saved[next_k].orig_cmd_id) {
-                if (!zone_table[znum].cmd[live_idx].if_flag)
-                  ins_pos = live_idx;
-                break;
-              }
-            }
-            break;
-          }
-        }
+      CREATE(is_foreign, unsigned char, live_len + 1);
+      for (i = 0; i < live_len; i++) {
+        is_foreign[i] = (i > last_live_pos) &&
+                        !zedit_cmd_is_in_saved(zone_table[znum].cmd[i].cmd_id,
+                                               saved, k + 1, num_saved);
       }
+      is_foreign[live_len] = FALSE;
 
-      /* An unconditional new row must not split a foreign conditional chain
-       * hanging off the previous live command; advance past any consecutive
-       * foreign if_flag == 1 rows so their predecessor is unchanged. */
-      if (!entry.if_flag) {
-        while (zone_table[znum].cmd[ins_pos].command != 'S' &&
-               zone_table[znum].cmd[ins_pos].if_flag) {
-          unsigned long cur_id = zone_table[znum].cmd[ins_pos].cmd_id;
-          int is_ours = FALSE;
-          if (cur_id != 0) {
-            int next_k;
-            for (next_k = k + 1; next_k < num_saved; next_k++) {
-              if (saved[next_k].orig_cmd_id == cur_id) {
-                is_ours = TRUE;
-                break;
-              }
-            }
-          }
-          if (is_ours)
-            break;
-          ins_pos++;
-        }
-      }
+      ins_pos = zedit_resolve_insert_pos(zone_table[znum].cmd, is_foreign,
+                                         saved, num_saved, k, last_live_pos,
+                                         NULL);
+      free(is_foreign);
+      if (ins_pos < 0)
+        ins_pos = last_live_pos + 1;
 
       add_cmd_to_list(&(zone_table[znum].cmd), &entry, ins_pos);
       last_live_pos = ins_pos;
@@ -891,8 +1183,10 @@ static void zedit_apply_saved_commands_in_place(zone_rnum znum,
 }
 
 /* Save all the information in the player's temporary buffer back into
- * the current zone table. */
-static void zedit_save_internally(struct descriptor_data *d)
+ * the current zone table.  Returns FALSE if a cross-room dependency conflict
+ * prevented applying the draft (leaving live zone_table untouched and the
+ * draft open for the builder to adjust). */
+static bool zedit_save_internally(struct descriptor_data *d)
 {
   int	mobloaded = FALSE,
 	objloaded = FALSE,
@@ -904,16 +1198,18 @@ static void zedit_save_internally(struct descriptor_data *d)
 
   if (room_num == NOWHERE) {
     log("SYSERR: zedit_save_internally: OLC_NUM(d) room %d not found.", OLC_NUM(d));
-    return;
+    return TRUE;
   }
 
   /* Only rewrite room commands when the builder actually modified commands;
    * header-only saves leave zone_table[znum].cmd untouched.  Validate the
    * room's commands into a local buffer first so zedit_room_loads_object()
-   * replays only this room's accepted commands, then apply them in place by
-   * orig_cmd_id (or via remove_room_zone_commands() for legacy drafts). */
+   * replays only this room's accepted commands, then pre-flight check and
+   * apply them in place by orig_cmd_id (or via remove_room_zone_commands()
+   * for legacy drafts). */
   if (OLC_ZONE(d)->age) {
     struct reset_com *saved_cmds = NULL;
+    int *saved_draft_idx = NULL;
     int cap_saved = 0;
 
     /* Collect validated entries from the player's descriptor list. */
@@ -1046,11 +1342,23 @@ static void zedit_save_internally(struct descriptor_data *d)
       if (pos >= cap_saved) {
         cap_saved = cap_saved ? cap_saved * 2 : 16;
         RECREATE(saved_cmds, struct reset_com, cap_saved);
+        RECREATE(saved_draft_idx, int, cap_saved);
       }
-      saved_cmds[pos++] = MYCMD;
+      saved_cmds[pos] = MYCMD;
+      saved_draft_idx[pos] = subcmd;
+      pos++;
     }
 
     if (OLC(d)->zedit_has_orig_ids) {
+      if (!zedit_check_in_place_conflicts(d, OLC_ZNUM(d),
+                                          OLC(d)->zedit_orig_ids,
+                                          OLC(d)->zedit_num_orig_ids,
+                                          saved_cmds, saved_draft_idx, pos)) {
+        free(saved_draft_idx);
+        free(saved_cmds);
+        free(del_containers);
+        return FALSE;
+      }
       zedit_apply_saved_commands_in_place(OLC_ZNUM(d), OLC(d)->zedit_orig_ids,
                                           OLC(d)->zedit_num_orig_ids,
                                           saved_cmds, pos);
@@ -1065,6 +1373,7 @@ static void zedit_save_internally(struct descriptor_data *d)
       }
     }
 
+    free(saved_draft_idx);
     free(saved_cmds);
     free(del_containers);
   }
@@ -1086,6 +1395,7 @@ static void zedit_save_internally(struct descriptor_data *d)
       zone_table[OLC_ZNUM(d)].zone_flags[(i)] = OLC_ZONE(d)->zone_flags[(i)];
   }
   add_to_save_list(zone_table[OLC_ZNUM(d)].number, SL_ZON);
+  return TRUE;
 }
 
 static int zedit_save_to_disk(int zone)
@@ -1096,11 +1406,30 @@ static int zedit_save_to_disk(int zone)
 /* Error check user input and then setup change */
 static int start_change_command(struct descriptor_data *d, int pos)
 {
+  struct reset_com *cmd;
+
   if (pos < 0 || pos >= count_commands(OLC_ZONE(d)->cmd))
     return 0;
 
-  /* Ok, let's get editing. */
+  /* Ok, let's get editing.  Snapshot the row's pre-edit type and target vnums
+   * (immune to concurrent rnum shifts) so cap-only edits preserve cmd_ids on
+   * this row and its dependents while owner-changing edits detach them. */
   OLC_VAL(d) = pos;
+  cmd = &OLC_ZONE(d)->cmd[pos];
+  OLC(d)->zedit_edit_cmd = cmd->command;
+  OLC(d)->zedit_edit_if_flag = cmd->if_flag;
+  OLC(d)->zedit_edit_id = cmd->cmd_id;
+  OLC(d)->zedit_edit_arg1_vnum = NOTHING;
+  OLC(d)->zedit_edit_arg3_vnum = NOTHING;
+  if (cmd->command == 'M' && cmd->arg1 >= 0 && cmd->arg1 <= (int)top_of_mobt)
+    OLC(d)->zedit_edit_arg1_vnum = mob_index[cmd->arg1].vnum;
+  else if ((cmd->command == 'O' || cmd->command == 'G' ||
+            cmd->command == 'E' || cmd->command == 'P') &&
+           cmd->arg1 >= 0 && cmd->arg1 <= (int)top_of_objt) {
+    OLC(d)->zedit_edit_arg1_vnum = obj_index[cmd->arg1].vnum;
+    if (cmd->command == 'P' && cmd->arg3 >= 0 && cmd->arg3 <= (int)top_of_objt)
+      OLC(d)->zedit_edit_arg3_vnum = obj_index[cmd->arg3].vnum;
+  }
   return 1;
 }
 
@@ -1454,7 +1783,11 @@ void zedit_parse(struct descriptor_data *d, char *arg)
     case 'y':
     case 'Y':
       /* Save the zone in memory, hiding invisible people. */
-      zedit_save_internally(d);
+      if (!zedit_save_internally(d)) {
+        OLC_MODE(d) = ZEDIT_MAIN_MENU;
+        write_to_output(d, "Save cancelled -- press return for the zone menu.\r\n");
+        break;
+      }
       if (CONFIG_OLC_SAVE) {
         if (zedit_save_to_disk(OLC_ZNUM(d)))
           write_to_output(d, "Saving zone info to disk.\r\n");
@@ -1638,7 +1971,8 @@ void zedit_parse(struct descriptor_data *d, char *arg)
   case ZEDIT_DELETE_ENTRY:
     /* Get the line number and delete the line. */
     pos = atoi(arg);
-    if (isdigit(*arg)) {
+    if (isdigit(*arg) && pos >= 0 && pos < count_commands(OLC_ZONE(d)->cmd)) {
+      zedit_detach_deleted_row_dependents(OLC_ZONE(d)->cmd, pos);
       delete_zone_command(OLC_ZONE(d), pos);
       OLC_ZONE(d)->age = 1;
     }
@@ -1678,10 +2012,18 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       if (!cmd || (strchr("MOPEDGRTV", cmd) == NULL)) {
         write_to_output(d, "Invalid choice, try again : ");
       } else {
-        zedit_detach_dependent_cmd_ids(OLC_ZONE(d)->cmd, OLC_VAL(d), cmd);
+        if (cmd != OLC(d)->zedit_edit_cmd) {
+          zedit_detach_on_type_change(d, cmd);
+          OLC_CMD(d).cmd_id = 0;
+          OLC(d)->zedit_edit_id = 0;
+        } else if (cmd == 'D' || cmd == 'R' || cmd == 'T' || cmd == 'V') {
+          OLC_CMD(d).cmd_id = 0;
+          OLC(d)->zedit_edit_id = 0;
+        }
         OLC_CMD(d).command = cmd;
         OLC_CMD(d).orig_cmd = '\0';
-        OLC_CMD(d).cmd_id = 0;
+        if (cmd == 'T' || cmd == 'V' || cmd == 'M' || cmd == 'O')
+          OLC_CMD(d).arg3 = real_room(OLC_NUM(d));
         free(OLC_CMD(d).sarg1);
         OLC_CMD(d).sarg1 = NULL;
         free(OLC_CMD(d).sarg2);
@@ -1718,6 +2060,15 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       write_to_output(d, "Try again : ");
       return;
     }
+    if (OLC_CMD(d).command == 'P' &&
+        OLC(d)->zedit_edit_cmd == 'P' &&
+        OLC(d)->zedit_edit_if_flag && !OLC_CMD(d).if_flag) {
+      obj_rnum old_obj = real_object(OLC(d)->zedit_edit_arg1_vnum);
+      zedit_detach_obj_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d),
+                                  old_obj != NOTHING, old_obj);
+      OLC_CMD(d).cmd_id = 0;
+      OLC(d)->zedit_edit_id = 0;
+    }
     zedit_disp_arg1(d);
     break;
 
@@ -1731,7 +2082,15 @@ void zedit_parse(struct descriptor_data *d, char *arg)
     switch (OLC_CMD(d).command) {
     case 'M':
       if ((pos = real_mobile(atoi(arg))) != NOBODY) {
+	int same_owner = (OLC(d)->zedit_edit_cmd == 'M' &&
+			  OLC(d)->zedit_edit_arg1_vnum == mob_index[pos].vnum);
 	OLC_CMD(d).arg1 = pos;
+	if (!same_owner) {
+	  if (OLC(d)->zedit_edit_cmd == 'M')
+	    zedit_detach_mob_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d));
+	  OLC_CMD(d).cmd_id = 0;
+	  OLC(d)->zedit_edit_id = 0;
+	}
 	zedit_disp_arg2(d);
       } else
 	write_to_output(d, "That mobile does not exist, try again : ");
@@ -1741,8 +2100,25 @@ void zedit_parse(struct descriptor_data *d, char *arg)
     case 'E':
     case 'G':
       if ((pos = real_object(atoi(arg))) != NOTHING) {
+	char cur_cmd = OLC_CMD(d).command;
+	int same_owner = (OLC(d)->zedit_edit_cmd == cur_cmd &&
+			  OLC(d)->zedit_edit_arg1_vnum == obj_index[pos].vnum);
 	OLC_CMD(d).arg1 = pos;
-	zedit_detach_obj_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d), TRUE, pos);
+	if (!same_owner) {
+	  if (OLC(d)->zedit_edit_cmd == cur_cmd) {
+	    if (cur_cmd == 'O') {
+	      zedit_detach_obj_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d),
+					  FALSE, NOTHING);
+	    } else {
+	      obj_rnum old_obj = real_object(OLC(d)->zedit_edit_arg1_vnum);
+	      zedit_detach_obj_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d),
+					  old_obj != NOTHING, old_obj);
+	    }
+	  }
+	  zedit_detach_obj_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d), TRUE, pos);
+	  OLC_CMD(d).cmd_id = 0;
+	  OLC(d)->zedit_edit_id = 0;
+	}
 	zedit_disp_arg2(d);
       } else
 	write_to_output(d, "That object does not exist, try again : ");
@@ -1853,7 +2229,15 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       break;
     case 'P':
       if ((pos = real_object(atoi(arg))) != NOTHING) {
+	int same_container = (OLC(d)->zedit_edit_cmd == 'P' &&
+			      OLC(d)->zedit_edit_arg3_vnum == obj_index[pos].vnum);
 	OLC_CMD(d).arg3 = pos;
+	if (!same_container && OLC(d)->zedit_edit_cmd == 'P') {
+	  zedit_detach_obj_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d),
+				      TRUE, OLC_CMD(d).arg1);
+	  OLC_CMD(d).cmd_id = 0;
+	  OLC(d)->zedit_edit_id = 0;
+	}
 	zedit_disp_menu(d);
       } else
 	write_to_output(d, "That object does not exist, try again : ");
