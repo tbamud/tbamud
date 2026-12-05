@@ -822,6 +822,9 @@ static void oedit_renumber_open_editors(struct descriptor_data *d,
         }
       }
 
+      dead += OLC(dsc)->zedit_hook_disabled;
+      OLC(dsc)->zedit_hook_disabled = 0;
+
       if (dead)
         write_to_output(dsc, "\r\nObject %d has been deleted; %d reset "
                              "command%s in the zone you are editing no longer "

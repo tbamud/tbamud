@@ -107,6 +107,15 @@ struct oasis_olc_data {
   struct room_data *room;        /* used for 'redit'         */
   struct obj_data *obj;          /* used for 'oedit'         */
   struct zone_data *zone;        /* used for 'zedit'         */
+  unsigned long *zedit_orig_ids; /* zedit: live cmd_ids loaded at open */
+  int zedit_num_orig_ids;        /* zedit: count of zedit_orig_ids     */
+  int zedit_has_orig_ids;        /* zedit: draft was opened from live  */
+  int zedit_hook_disabled;       /* zedit: rows disabled by live hook  */
+  char zedit_edit_cmd;           /* zedit: pre-edit command type       */
+  bool zedit_edit_if_flag;       /* zedit: pre-edit if_flag            */
+  int zedit_edit_arg1_vnum;      /* zedit: pre-edit mob/obj arg1 vnum  */
+  int zedit_edit_arg3_vnum;      /* zedit: pre-edit P arg3 vnum        */
+  unsigned long zedit_edit_id;   /* zedit: pre-edit cmd_id             */
   struct shop_data *shop;        /* used for 'sedit'         */
   struct config_data *config;    /* used for 'cedit'         */
   struct aq_data *quest;         /* used for 'qedit'         */

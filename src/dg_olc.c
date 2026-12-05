@@ -1550,7 +1550,7 @@ int delete_trigger(trig_rnum rnum, int *stale_refs)
       if (ZCMD(zon, cmd_no).command == 'T' &&
           ZCMD(zon, cmd_no).arg2 != NOTHING) {
         if (ZCMD(zon, cmd_no).arg2 == rnum) {
-          delete_zone_command(&zone_table[zon], cmd_no);
+          delete_live_zone_command(zon, cmd_no);
           add_to_save_list(zone_table[zon].number, SL_ZON);
           dirty[zon] |= TRIGDEL_ZON;
           cmd_no--;
@@ -1595,6 +1595,9 @@ int delete_trigger(trig_rnum rnum, int *stale_refs)
           } else if (OLC_ZONE(dsc)->cmd[cmd_no].arg2 > rnum)
             OLC_ZONE(dsc)->cmd[cmd_no].arg2--;
         }
+
+      dead += OLC(dsc)->zedit_hook_disabled;
+      OLC(dsc)->zedit_hook_disabled = 0;
 
       /* Say so rather than letting a command quietly stop working under
        * someone who is looking straight at it. */

@@ -125,6 +125,16 @@ void cleanup_olc(struct descriptor_data *d, byte cleanup_type)
     }
     free(OLC_ZONE(d));
   }
+  free(OLC(d)->zedit_orig_ids);
+  OLC(d)->zedit_orig_ids = NULL;
+  OLC(d)->zedit_num_orig_ids = 0;
+  OLC(d)->zedit_has_orig_ids = FALSE;
+  OLC(d)->zedit_hook_disabled = 0;
+  OLC(d)->zedit_edit_cmd = '\0';
+  OLC(d)->zedit_edit_if_flag = FALSE;
+  OLC(d)->zedit_edit_arg1_vnum = NOTHING;
+  OLC(d)->zedit_edit_arg3_vnum = NOTHING;
+  OLC(d)->zedit_edit_id = 0;
 
   /* Check for a shop.  free_shop doesn't perform sanity checks, we must be
    * careful here. OLC_SHOP(d) is a _copy_ - no pointers to the original. Just
