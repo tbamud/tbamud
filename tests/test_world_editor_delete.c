@@ -86,7 +86,7 @@ size_t write_to_output(struct descriptor_data *d, const char *txt, ...)
 room_rnum real_room(room_vnum vnum)
 {
   room_rnum i;
-  if (!world)
+  if (!world || top_of_world == NOWHERE)
     return NOWHERE;
   for (i = 0; i <= top_of_world; i++)
     if (world[i].number == vnum)
@@ -119,7 +119,7 @@ mob_rnum real_mobile(mob_vnum vnum)
 zone_rnum real_zone(zone_vnum vnum)
 {
   zone_rnum i;
-  if (!zone_table)
+  if (!zone_table || top_of_zone_table == NOWHERE)
     return NOWHERE;
   for (i = 0; i <= top_of_zone_table; i++)
     if (zone_table[i].number == vnum)
