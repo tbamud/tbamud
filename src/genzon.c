@@ -456,7 +456,8 @@ room_rnum zone_room_group_step(struct zone_room_group_state *st,
       if (st->tobj_room != NOWHERE)
         return st->tobj_room;
     } else if (cmd->arg1 == WLD_TRIGGER) {
-      if ((room_rnum)cmd->arg3 != NOWHERE && (room_rnum)cmd->arg3 <= top_of_world)
+      if ((room_rnum)cmd->arg3 != NOWHERE && top_of_world != NOWHERE &&
+          (room_rnum)cmd->arg3 <= top_of_world)
         st->last_cmd = next_ok;
       else
         st->last_cmd = ZRG_NO;
@@ -1260,7 +1261,8 @@ void delete_live_zone_command(zone_rnum znum, int pos)
   int subcmd = 0;
   unsigned long removed_id;
 
-  if (!zone_table || znum == NOWHERE || znum > top_of_zone_table)
+  if (!zone_table || top_of_zone_table == NOWHERE ||
+      znum == NOWHERE || znum > top_of_zone_table)
     return;
 
   zone = &zone_table[znum];
@@ -1286,7 +1288,7 @@ void delete_zone_command(struct zone_data *zone, int pos)
 
   /* Check membership by pointer equality rather than relational comparison so
    * deleting from a separately allocated zedit draft never invokes C UB. */
-  if (zone_table) {
+  if (zone_table && top_of_zone_table != NOWHERE) {
     zone_rnum znum;
     for (znum = 0; znum <= top_of_zone_table; znum++) {
       if (zone == &zone_table[znum]) {

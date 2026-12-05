@@ -4187,6 +4187,586 @@ static void test_zedit_refuses_foreign_mob_register_conflicts_zone292_and_zone26
   TEST_ASSERT_NULL(dx->olc);
 }
 
+/* 79. In-place edits and deletions refuse cross-room conflicts atomically */
+static void test_zedit_in_place_edit_and_delete_refuse_cross_room_conflicts(void)
+{
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  room_rnum rZ = real_room(3002);
+  mob_rnum m0 = real_mobile(3000);
+  mob_rnum m1 = real_mobile(3001);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+  obj_rnum o2 = real_object(3002);
+
+  /* Part A (Zone 292): M(Leonna, X) -> O(o0, Y, if=1) -> E(gear, X, if=1).
+   * Editing Y's O in place into M(m1, Y) must NOT steal Leonna's E. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = o0; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'E'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o2; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = WEAR_BODY;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "e");
+  feed_zedit(dy, "0");
+  feed_zedit(dy, "m");
+  feed_zedit(dy, "3001");
+  feed_zedit(dy, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[2].command);
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "n");
+  TEST_ASSERT_NULL(dy->olc);
+
+  /* Part B: In-place T(WLD, Y) -> O(Y) before foreign O(X, if=1) is refused,
+   * lowering cap 1 -> 0 before foreign O(X, if=1) is refused, and raising
+   * cap 1 -> 2 on the same O is allowed. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'T'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = WLD_TRIGGER; zone_table[1].cmd[1].arg2 = 0; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rX;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "e");
+  feed_zedit(dy, "0");
+  feed_zedit(dy, "o");
+  feed_zedit(dy, "3000");
+  feed_zedit(dy, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('T', zone_table[1].cmd[1].command);
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "n");
+  TEST_ASSERT_NULL(dy->olc);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 0; zone_table[1].cmd[1].arg1 = o0; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rX;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "e");
+  feed_zedit(dy, "0");
+  feed_zedit(dy, "o");
+  feed_zedit(dy, "3000");
+  feed_zedit(dy, "0");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_EQUAL_INT(1, zone_table[1].cmd[1].arg2);
+
+  /* Raising cap 1 -> 2 on the same O saves cleanly. */
+  feed_zedit(dy, "e");
+  feed_zedit(dy, "0");
+  feed_zedit(dy, "o");
+  feed_zedit(dy, "3000");
+  feed_zedit(dy, "2");
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "y");
+  TEST_ASSERT_NULL(dy->olc);
+  TEST_ASSERT_EQUAL_INT(2, zone_table[1].cmd[1].arg2);
+
+  /* Part C: Deleting unconditional root M(Y, if=0) directly before foreign
+   * O(X, if=1) (both at index 0 and after D(Z)) must be refused. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'D'; zone_table[1].cmd[0].arg1 = rZ; zone_table[1].cmd[0].arg2 = NORTH; zone_table[1].cmd[0].arg3 = 1;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].if_flag = 0; zone_table[1].cmd[1].arg1 = m1; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rX;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "d");
+  feed_zedit(dy, "0");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
+  feed_zedit(dy, "q");
+  feed_zedit(dy, "n");
+  TEST_ASSERT_NULL(dy->olc);
+}
+
+/* 80. Upstream interleaved foreign rows cannot hijack a draft's own registers */
+static void test_zedit_upstream_foreign_interleaving_refuses_hijacked_draft_save(void)
+{
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  mob_rnum mA = real_mobile(3000);
+  mob_rnum mB = real_mobile(3001);
+  obj_rnum oA = real_object(3000);
+  obj_rnum oB = real_object(3001);
+  obj_rnum oGear = real_object(3002);
+
+  /* Part A: M(mobB, B) -> M(mobA, A) -> O(objB, B). Inserting E(gearB) at
+   * row 2 of B would equip onto mobA in room A and must be refused. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mB; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rB;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].arg1 = mA; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rA;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = oB; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "2");
+  feed_zedit(db, "e");
+  feed_zedit(db, "y");
+  feed_zedit(db, "3002");
+  feed_zedit(db, "1");
+  feed_zedit(db, "5");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+  feed_zedit(db, "q");
+  feed_zedit(db, "n");
+  TEST_ASSERT_NULL(db->olc);
+
+  /* Part B: O(objB, B) -> O(objA, A) -> WLD T(B). Inserting T(OBJ_TRIGGER) at
+   * row 2 of B would attach to objA in room A and must be refused. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oB; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rB;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oA; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rA;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].arg1 = WLD_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "2");
+  feed_zedit(db, "t");
+  feed_zedit(db, "1");
+  feed_zedit(db, "3000");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+  feed_zedit(db, "q");
+  feed_zedit(db, "n");
+  TEST_ASSERT_NULL(db->olc);
+
+  /* Part C: O(objB, B) -> D(A) -> WLD T(B). Foreign D clears tobj, so
+   * inserting T(OBJ_TRIGGER) at row 2 of B has no target and must be refused. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oB; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rB;
+  zone_table[1].cmd[1].command = 'D'; zone_table[1].cmd[1].arg1 = rA; zone_table[1].cmd[1].arg2 = NORTH; zone_table[1].cmd[1].arg3 = 1;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].arg1 = WLD_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "2");
+  feed_zedit(db, "t");
+  feed_zedit(db, "1");
+  feed_zedit(db, "3000");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+  feed_zedit(db, "q");
+  feed_zedit(db, "n");
+  TEST_ASSERT_NULL(db->olc);
+
+  /* Part D: M(mobA, A) -> O(objB, B, if=1). Inserting M(mobB, B, if=0) at
+   * row 0 and E(gearB, if=1) at row 2 puts M(mobB) before M(mobA), hijacking
+   * E(gearB) onto mobA — must be refused. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 3);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mA; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oB; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "0");
+  feed_zedit(db, "m");
+  feed_zedit(db, "3001");
+  feed_zedit(db, "1");
+  feed_zedit(db, "n");
+  feed_zedit(db, "2");
+  feed_zedit(db, "e");
+  feed_zedit(db, "y");
+  feed_zedit(db, "3002");
+  feed_zedit(db, "1");
+  feed_zedit(db, "5");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+  feed_zedit(db, "q");
+  feed_zedit(db, "n");
+  TEST_ASSERT_NULL(db->olc);
+  (void)oGear;
+}
+
+/* 81. last_live_pos < 0 anchor search skips dead orig_cmd_id to next live slot */
+static void test_zedit_insert_before_dead_orig_cmd_id_anchors_to_next_surviving_row(void)
+{
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  mob_rnum mA = real_mobile(3000);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+
+  /* Live: 0: M(mA, A), 1: O(o0, B), 2: O(o1, B). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = mA; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = o0; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  /* Repoint draft row 0 to o2 (detaches cmd_id while keeping orig_cmd_id). */
+  feed_zedit(db, "e");
+  feed_zedit(db, "0");
+  feed_zedit(db, "o");
+  feed_zedit(db, "3002");
+  feed_zedit(db, "1");
+
+  /* Concurrently remove live row 1 (o0) so draft row 0's orig_cmd_id is dead,
+   * while draft row 1 (o1) still survives live at index 1. */
+  delete_live_zone_command(1, 1);
+
+  /* Insert a new D(B) at row 0 of B's draft and save: must anchor before
+   * surviving O(o1, B) (after M(mA, A)), NOT scatter to index 0 before M(mA, A). */
+  feed_zedit(db, "n");
+  feed_zedit(db, "0");
+  feed_zedit(db, "d");
+  feed_zedit(db, "0");
+  feed_zedit(db, "1");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)rA, zone_table[1].cmd[0].arg3);
+  TEST_ASSERT_EQUAL_CHAR('D', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)rB, zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)rB, zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_INT((int)rB, zone_table[1].cmd[3].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+}
+
+/* 82. Changing command type in ZEDIT_COMMAND_TYPE clears stale non-room args */
+static void test_zedit_type_change_clears_stale_args_against_mid_edit_deletes(void)
+{
+  struct descriptor_data *dz = make_builder("RoomZedit");
+  struct descriptor_data *del_obj = make_builder("ObjDeleter");
+  room_rnum rX = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+
+  /* Part A: O(o0, cap=1) -> T clears arg2 to NOTHING (not stale 1), and
+   * brand-new N -> T also sets arg2 to NOTHING. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = o0; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rX;
+  zone_table[1].cmd[2].command = 'E'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = 2;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "t");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_ARG1, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_INT((int)NOTHING, OLC_ZONE(dz)->cmd[1].arg2);
+  TEST_ASSERT_EQUAL_INT((int)rX, OLC_ZONE(dz)->cmd[1].arg3);
+  /* Complete T cleanly so we can test other conversions on the same draft. */
+  feed_zedit(dz, "2");
+  feed_zedit(dz, "3000");
+
+  /* Part B: E(o1, cap=1, wear=2) -> P clears stale arg3 (old wear 2 == o2 rnum),
+   * so deleting object 3002 (rnum 2) mid-edit does NOT disable the new P. */
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "2");
+  feed_zedit(dz, "p");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_IF_FLAG, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_INT(-1, OLC_ZONE(dz)->cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT(-1, OLC_ZONE(dz)->cmd[2].arg3);
+
+  open_oedit(del_obj, 3002);
+  feed_oedit(del_obj, "x");
+  feed_oedit(del_obj, "y");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_IF_FLAG, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_CHAR('P', OLC_ZONE(dz)->cmd[2].command);
+
+  /* Finish P (o0 into o1) cleanly. */
+  feed_zedit(dz, "n");
+  feed_zedit(dz, "3000");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "3001");
+
+  /* Part C: P -> R at row 2 clears stale arg2 and sets arg1 = rX immediately,
+   * so deleting object 3001 (rnum 1 == old arg2) while at ZEDIT_IF_FLAG does
+   * NOT disable the new R. */
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "2");
+  feed_zedit(dz, "r");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_IF_FLAG, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_INT((int)rX, OLC_ZONE(dz)->cmd[2].arg1);
+  TEST_ASSERT_EQUAL_INT(-1, OLC_ZONE(dz)->cmd[2].arg2);
+
+  open_oedit(del_obj, 3001);
+  feed_oedit(del_obj, "x");
+  feed_oedit(del_obj, "y");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_IF_FLAG, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_CHAR('R', OLC_ZONE(dz)->cmd[2].command);
+
+  /* Finish R cleanly and close draft (leaving object 3000 in obj_proto). */
+  feed_zedit(dz, "n");
+  feed_zedit(dz, "3000");
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "n");
+  TEST_ASSERT_NULL(dz->olc);
+}
+
+/* 82b. Converting M(m0=0) to O clears stale arg1 before mid-edit obj 0 delete */
+static void test_zedit_m_to_o_type_change_clears_stale_arg1(void)
+{
+  struct descriptor_data *dz = make_builder("RoomZedit");
+  struct descriptor_data *del_obj = make_builder("ObjDeleter");
+  room_rnum rX = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 2);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+  feed_zedit(dz, "e");
+  feed_zedit(dz, "0");
+  feed_zedit(dz, "o");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_ARG1, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_INT(-1, OLC_ZONE(dz)->cmd[0].arg1);
+  TEST_ASSERT_EQUAL_INT((int)rX, OLC_ZONE(dz)->cmd[0].arg3);
+
+  /* Deleting object 3000 (rnum 0 == old M.arg1) must NOT disable the new O. */
+  open_oedit(del_obj, 3000);
+  feed_oedit(del_obj, "x");
+  feed_oedit(del_obj, "y");
+  TEST_ASSERT_EQUAL_INT(ZEDIT_ARG1, OLC_MODE(dz));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(dz)->cmd[0].command);
+
+  /* Finish O with surviving object 3001 and save cleanly. */
+  feed_zedit(dz, "3001");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[0].arg1);
+}
+
+/* 83. Checks #2 and #3 do not treat conditional/fallible rows as unconditional barriers */
+static void test_zedit_refuses_conflicts_across_conditional_and_fallible_barriers(void)
+{
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  mob_rnum mA = real_mobile(3000);
+  mob_rnum mB = real_mobile(3001);
+  obj_rnum o0 = real_object(3000);
+  obj_rnum o1 = real_object(3001);
+
+  /* Part A: O(B) -> M(mA, A, if=1) -> G(o1, A, if=0). Inserting M(mB, B) before
+   * conditional/cap-fallible M(mA, A) can still reach unconditional G(o1, A). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = o0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rB;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = mA; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rA;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 0; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "1");
+  feed_zedit(db, "m");
+  feed_zedit(db, "n");
+  feed_zedit(db, "3001");
+  feed_zedit(db, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+  feed_zedit(db, "q");
+  feed_zedit(db, "n");
+  TEST_ASSERT_NULL(db->olc);
+
+  /* Control A: normal zone O(B) -> M(mA, A, if=0) -> G(o1, A, if=1). Because
+   * G is conditional on M(mA), inserting M(mB, B) before M(mA) is safe. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = o0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rB;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].if_flag = 0; zone_table[1].cmd[1].arg1 = mA; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rA;
+  zone_table[1].cmd[2].command = 'G'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = o1; zone_table[1].cmd[2].arg2 = 1;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "1");
+  feed_zedit(db, "m");
+  feed_zedit(db, "n");
+  feed_zedit(db, "3001");
+  feed_zedit(db, "1");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)rB, zone_table[1].cmd[1].arg3);
+
+  /* Part B: O(B) -> D(A, if=1) -> T(OBJ, A, if=0). Inserting M(mB, B) clears
+   * tobj even on cap failure (last_cmd=0), skipping conditional D(A, if=1) and
+   * affecting unconditional T(OBJ, A, if=0) — must be refused. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = o0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rB;
+  zone_table[1].cmd[1].command = 'D'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = rA; zone_table[1].cmd[1].arg2 = NORTH; zone_table[1].cmd[1].arg3 = 1;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].if_flag = 0; zone_table[1].cmd[2].arg1 = OBJ_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = rA;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "1");
+  feed_zedit(db, "m");
+  feed_zedit(db, "n");
+  feed_zedit(db, "3001");
+  feed_zedit(db, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+  feed_zedit(db, "q");
+  feed_zedit(db, "n");
+  TEST_ASSERT_NULL(db->olc);
+
+  /* Control B: unconditional D(A, if=0) reliably clears tmob/tobj before
+   * T(OBJ, A, if=0), so inserting M(mB, B) succeeds. */
+  zone_table[1].cmd[1].if_flag = 0;
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "1");
+  feed_zedit(db, "m");
+  feed_zedit(db, "n");
+  feed_zedit(db, "3001");
+  feed_zedit(db, "1");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)rB, zone_table[1].cmd[1].arg3);
+
+  /* Part C: O(B) -> M(mA, A, if=0) -> T(MOB, A, if=0). On warm reset when mA
+   * hits cap, M(mB, B) would leak into unconditional T(MOB, A, if=0) — refused. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = o0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rB;
+  zone_table[1].cmd[1].command = 'M'; zone_table[1].cmd[1].if_flag = 0; zone_table[1].cmd[1].arg1 = mA; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rA;
+  zone_table[1].cmd[2].command = 'T'; zone_table[1].cmd[2].if_flag = 0; zone_table[1].cmd[2].arg1 = MOB_TRIGGER; zone_table[1].cmd[2].arg2 = 0; zone_table[1].cmd[2].arg3 = rA;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(db, 3001);
+  feed_zedit(db, "n");
+  feed_zedit(db, "1");
+  feed_zedit(db, "m");
+  feed_zedit(db, "n");
+  feed_zedit(db, "3001");
+  feed_zedit(db, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NOT_NULL(db->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+  feed_zedit(db, "q");
+  feed_zedit(db, "n");
+  TEST_ASSERT_NULL(db->olc);
+}
+
+/* 84. Empty-table NOWHERE sentinels in genzon.c do not loop or access out of bounds */
+static void test_genzon_empty_world_and_zone_table_nowhere_guards(void)
+{
+  zone_rnum saved_top_zone = top_of_zone_table;
+  room_rnum saved_top_world = top_of_world;
+  struct zone_data draft;
+  struct zone_room_group_state st;
+  struct reset_com wld_t;
+
+  memset(&draft, 0, sizeof(draft));
+  CREATE(draft.cmd, struct reset_com, 2);
+  draft.cmd[0].command = 'D';
+  draft.cmd[1].command = 'S';
+
+  top_of_zone_table = NOWHERE;
+  delete_live_zone_command(0, 0);
+  delete_zone_command(&draft, 0);
+  top_of_zone_table = saved_top_zone;
+
+  TEST_ASSERT_EQUAL_CHAR('S', draft.cmd[0].command);
+  free(draft.cmd);
+
+  memset(&wld_t, 0, sizeof(wld_t));
+  wld_t.command = 'T';
+  wld_t.arg1 = WLD_TRIGGER;
+  wld_t.arg2 = 0;
+  wld_t.arg3 = 0;
+
+  zone_room_group_init(&st);
+  top_of_world = NOWHERE;
+  zone_room_group_step(&st, &wld_t);
+  top_of_world = saved_top_world;
+  TEST_ASSERT_EQUAL_INT(ZRG_NO, st.last_cmd);
+  zone_room_group_free(&st);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -4268,5 +4848,12 @@ int main(void)
   RUN_TEST(test_zedit_conditional_insert_before_foreign_chain_refuses_save_and_keeps_draft);
   RUN_TEST(test_zedit_zone65_refuses_conditional_g_before_foreign_o_but_allows_t);
   RUN_TEST(test_zedit_refuses_foreign_mob_register_conflicts_zone292_and_zone264);
+  RUN_TEST(test_zedit_in_place_edit_and_delete_refuse_cross_room_conflicts);
+  RUN_TEST(test_zedit_upstream_foreign_interleaving_refuses_hijacked_draft_save);
+  RUN_TEST(test_zedit_insert_before_dead_orig_cmd_id_anchors_to_next_surviving_row);
+  RUN_TEST(test_zedit_type_change_clears_stale_args_against_mid_edit_deletes);
+  RUN_TEST(test_zedit_m_to_o_type_change_clears_stale_arg1);
+  RUN_TEST(test_zedit_refuses_conflicts_across_conditional_and_fallible_barriers);
+  RUN_TEST(test_genzon_empty_world_and_zone_table_nowhere_guards);
   return UNITY_END();
 }
