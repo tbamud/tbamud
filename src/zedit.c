@@ -405,6 +405,7 @@ void zedit_setup(struct descriptor_data *d, int room_num)
         ZCMD(OLC_ZNUM(d), subcmd).cmd_id = genzon_next_cmd_id();
       entry = ZCMD(OLC_ZNUM(d), subcmd);
       entry.orig_cmd = '\0';
+      entry.orig_cmd_id = entry.cmd_id;
       add_cmd_to_list(&(zone->cmd), &entry, count);
       if (OLC(d)->zedit_num_orig_ids >= cap_orig) {
         cap_orig = cap_orig ? cap_orig * 2 : 16;
@@ -779,6 +780,69 @@ zedit_room_loads_object(const struct reset_com *cmds, int count, int obj_rnum)
   return FALSE;
 }
 
+/* Apply validated room commands back into live zone_table[znum].cmd while
+ * preserving the original live positions of surviving/edited rows (via
+ * orig_cmd_id) so cross-room if_flag dependencies are not silently altered. */
+static void zedit_apply_saved_commands_in_place(zone_rnum znum,
+                                                const unsigned long *orig_ids,
+                                                int num_orig_ids,
+                                                const struct reset_com *saved,
+                                                int num_saved)
+{
+  unsigned long *remove_ids = NULL;
+  int num_remove = 0, i, k, last_live_pos = -1;
+
+  if (num_orig_ids > 0) {
+    CREATE(remove_ids, unsigned long, num_orig_ids);
+    for (i = 0; i < num_orig_ids; i++) {
+      int kept = FALSE;
+      for (k = 0; k < num_saved; k++) {
+        if (saved[k].orig_cmd_id == orig_ids[i]) {
+          kept = TRUE;
+          break;
+        }
+      }
+      if (!kept)
+        remove_ids[num_remove++] = orig_ids[i];
+    }
+    if (num_remove > 0)
+      remove_zone_commands_by_ids(znum, remove_ids, num_remove);
+    free(remove_ids);
+  }
+
+  for (k = 0; k < num_saved; k++) {
+    struct reset_com entry = saved[k];
+    unsigned long slot_id = entry.orig_cmd_id;
+    int placed = FALSE;
+
+    entry.orig_cmd = '\0';
+    entry.orig_cmd_id = 0;
+    entry.cmd_id = genzon_next_cmd_id();
+
+    if (slot_id != 0) {
+      int live_idx;
+      for (live_idx = last_live_pos + 1;
+           zone_table[znum].cmd[live_idx].command != 'S'; live_idx++) {
+        if (zone_table[znum].cmd[live_idx].cmd_id == slot_id) {
+          free(zone_table[znum].cmd[live_idx].sarg1);
+          free(zone_table[znum].cmd[live_idx].sarg2);
+          zone_table[znum].cmd[live_idx] = entry;
+          zone_table[znum].cmd[live_idx].sarg1 =
+              entry.sarg1 ? strdup(entry.sarg1) : NULL;
+          zone_table[znum].cmd[live_idx].sarg2 =
+              entry.sarg2 ? strdup(entry.sarg2) : NULL;
+          last_live_pos = live_idx;
+          placed = TRUE;
+          break;
+        }
+      }
+    }
+
+    if (!placed)
+      add_cmd_to_list(&(zone_table[znum].cmd), &entry, ++last_live_pos);
+  }
+}
+
 /* Save all the information in the player's temporary buffer back into
  * the current zone table. */
 static void zedit_save_internally(struct descriptor_data *d)
@@ -797,18 +861,15 @@ static void zedit_save_internally(struct descriptor_data *d)
   }
 
   /* Only rewrite room commands when the builder actually modified commands;
-   * header-only saves leave zone_table[znum].cmd untouched.  When the draft
-   * was populated from live rows, remove those exact source cmd_ids so
-   * concurrent deletes in other rooms cannot shift unrelated commands into or
-   * out of this save. */
+   * header-only saves leave zone_table[znum].cmd untouched.  Validate the
+   * room's commands into a local buffer first so zedit_room_loads_object()
+   * replays only this room's accepted commands, then apply them in place by
+   * orig_cmd_id (or via remove_room_zone_commands() for legacy drafts). */
   if (OLC_ZONE(d)->age) {
-    if (OLC(d)->zedit_has_orig_ids)
-      remove_zone_commands_by_ids(OLC_ZNUM(d), OLC(d)->zedit_orig_ids,
-                                  OLC(d)->zedit_num_orig_ids);
-    else
-      remove_room_zone_commands(OLC_ZNUM(d), room_num);
+    struct reset_com *saved_cmds = NULL;
+    int cap_saved = 0;
 
-    /* Now add all the entries in the players descriptor list */
+    /* Collect validated entries from the player's descriptor list. */
     for (subcmd = 0, pos = 0; MYCMD.command != 'S'; subcmd++) {
       /* Since Circle does not keep track of what rooms the 'G', 'E', and
        * 'P' commands are exitted in, but OasisOLC groups zone commands
@@ -842,7 +903,7 @@ static void zedit_save_internally(struct descriptor_data *d)
             continue;
           }
           if (objloaded ||
-              zedit_room_loads_object(zone_table[OLC_ZNUM(d)].cmd, pos, MYCMD.arg3)) {
+              zedit_room_loads_object(saved_cmds, pos, MYCMD.arg3)) {
             tmob_valid = FALSE;
             tobj_valid = TRUE;
             num_del = 0;
@@ -935,16 +996,29 @@ static void zedit_save_internally(struct descriptor_data *d)
           num_del = 0;
           break;
       }
-      /* The insert position must count only the commands actually written:
-       * a skipped command above leaves subcmd running ahead of the list,
-       * and add_cmd_to_list() silently discards anything past the end. */
-      {
-        struct reset_com saved = MYCMD;
+      if (pos >= cap_saved) {
+        cap_saved = cap_saved ? cap_saved * 2 : 16;
+        RECREATE(saved_cmds, struct reset_com, cap_saved);
+      }
+      saved_cmds[pos++] = MYCMD;
+    }
+
+    if (OLC(d)->zedit_has_orig_ids) {
+      zedit_apply_saved_commands_in_place(OLC_ZNUM(d), OLC(d)->zedit_orig_ids,
+                                          OLC(d)->zedit_num_orig_ids,
+                                          saved_cmds, pos);
+    } else {
+      remove_room_zone_commands(OLC_ZNUM(d), room_num);
+      for (i = 0; i < pos; i++) {
+        struct reset_com saved = saved_cmds[i];
         saved.orig_cmd = '\0';
+        saved.orig_cmd_id = 0;
         saved.cmd_id = genzon_next_cmd_id();
-        add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &saved, pos++);
+        add_cmd_to_list(&(zone_table[OLC_ZNUM(d)].cmd), &saved, i);
       }
     }
+
+    free(saved_cmds);
     free(del_containers);
   }
 
@@ -1621,6 +1695,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
     case 'G':
       if ((pos = real_object(atoi(arg))) != NOTHING) {
 	OLC_CMD(d).arg1 = pos;
+	zedit_detach_obj_dependents(OLC_ZONE(d)->cmd, OLC_VAL(d), TRUE, pos);
 	zedit_disp_arg2(d);
       } else
 	write_to_output(d, "That object does not exist, try again : ");

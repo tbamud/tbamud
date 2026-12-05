@@ -15,7 +15,9 @@
 struct zone_room_group_obj {
   int obj_rnum;
   room_rnum room;
+  int parent;
   bool on_floor;
+  bool alive;
 };
 
 struct zone_room_group_state {

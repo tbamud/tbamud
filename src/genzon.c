@@ -46,65 +46,78 @@ void zone_room_group_free(struct zone_room_group_state *st)
   st->cap_obj_rooms = 0;
 }
 
-static void zone_room_group_record_obj(struct zone_room_group_state *st,
-                                       int obj_rnum, room_rnum room,
-                                       bool on_floor)
+static int zone_room_group_record_obj(struct zone_room_group_state *st,
+                                      int obj_rnum, room_rnum room,
+                                      int parent, bool on_floor)
 {
+  int idx;
+
   if (room == NOWHERE)
-    return;
+    return -1;
 
   if (st->num_obj_rooms >= st->cap_obj_rooms) {
     int new_cap = st->cap_obj_rooms ? st->cap_obj_rooms * 2 : 16;
     RECREATE(st->obj_rooms, struct zone_room_group_obj, new_cap);
     st->cap_obj_rooms = new_cap;
   }
-  st->obj_rooms[st->num_obj_rooms].obj_rnum = obj_rnum;
-  st->obj_rooms[st->num_obj_rooms].room = room;
-  st->obj_rooms[st->num_obj_rooms].on_floor = on_floor;
-  st->num_obj_rooms++;
+  idx = st->num_obj_rooms++;
+  st->obj_rooms[idx].obj_rnum = obj_rnum;
+  st->obj_rooms[idx].room = room;
+  st->obj_rooms[idx].parent = parent;
+  st->obj_rooms[idx].on_floor = on_floor;
+  st->obj_rooms[idx].alive = TRUE;
+  return idx;
 }
 
 static void zone_room_group_remove_floor_obj(struct zone_room_group_state *st,
                                              int obj_rnum, room_rnum room)
 {
-  int i;
+  int i, j;
 
-  /* Remove the oldest matching floor instance in room, matching reset_zone()'s
-   * get_obj_in_list_num(arg2, world[arg1].contents). */
+  /* Remove the oldest surviving floor instance in room, matching reset_zone()'s
+   * get_obj_in_list_num(arg2, world[arg1].contents), and cascade removal to
+   * any nested P contents inside it (mirroring extract_obj()). */
   for (i = 0; i < st->num_obj_rooms; i++) {
-    if (st->obj_rooms[i].on_floor &&
+    if (st->obj_rooms[i].alive &&
+        st->obj_rooms[i].on_floor &&
         st->obj_rooms[i].obj_rnum == obj_rnum &&
         st->obj_rooms[i].room == room) {
-      memmove(&st->obj_rooms[i], &st->obj_rooms[i + 1],
-              (size_t)(st->num_obj_rooms - i - 1) * sizeof(*st->obj_rooms));
-      st->num_obj_rooms--;
+      st->obj_rooms[i].alive = FALSE;
+      for (j = i + 1; j < st->num_obj_rooms; j++) {
+        if (st->obj_rooms[j].alive &&
+            st->obj_rooms[j].parent >= 0 &&
+            !st->obj_rooms[st->obj_rooms[j].parent].alive)
+          st->obj_rooms[j].alive = FALSE;
+      }
       return;
     }
   }
 }
 
-static room_rnum zone_room_group_find_obj(const struct zone_room_group_state *st,
-                                          int obj_rnum)
+static int zone_room_group_find_obj(const struct zone_room_group_state *st,
+                                    int obj_rnum)
 {
   int i;
 
   /* reset_zone()'s P resolves arg3 via get_obj_num(), which finds the most
    * recently loaded surviving instance. */
   for (i = st->num_obj_rooms - 1; i >= 0; i--) {
-    if (st->obj_rooms[i].obj_rnum == obj_rnum)
-      return st->obj_rooms[i].room;
+    if (st->obj_rooms[i].alive && st->obj_rooms[i].obj_rnum == obj_rnum)
+      return i;
   }
-  return NOWHERE;
+  return -1;
 }
 
 /* Classify which room owns cmd while mirroring reset_zone()'s mob/tmob/tobj
- * registers and surviving container instances so G/E, P (resolved via P.arg3's
- * latest surviving load room when known), and MOB/OBJ T/V stay grouped with
- * their owning load rather than drifting onto whatever room preceded them. */
+ * registers and surviving container instances (including nested R removals)
+ * so G/E, P (resolved via P.arg3's latest surviving load room when known),
+ * and MOB/OBJ T/V stay grouped with their owning load rather than drifting
+ * onto whatever room preceded them. */
 room_rnum zone_room_group_step(struct zone_room_group_state *st,
                                const struct reset_com *cmd)
 {
   room_rnum owner;
+  int parent_idx;
 
   switch (cmd->command) {
   case 'M':
@@ -117,24 +130,26 @@ room_rnum zone_room_group_step(struct zone_room_group_state *st,
     st->cmd_room = (room_rnum)cmd->arg3;
     st->tmob_room = NOWHERE;
     st->tobj_room = st->cmd_room;
-    zone_room_group_record_obj(st, cmd->arg1, st->cmd_room, TRUE);
+    zone_room_group_record_obj(st, cmd->arg1, st->cmd_room, -1, TRUE);
     return st->cmd_room;
   case 'G':
   case 'E':
     owner = (st->mob_room != NOWHERE) ? st->mob_room : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
-    zone_room_group_record_obj(st, cmd->arg1, owner, FALSE);
+    zone_room_group_record_obj(st, cmd->arg1, owner, -1, FALSE);
     return owner;
   case 'P':
-    owner = zone_room_group_find_obj(st, cmd->arg3);
-    if (owner == NOWHERE)
+    parent_idx = zone_room_group_find_obj(st, cmd->arg3);
+    if (parent_idx >= 0)
+      owner = st->obj_rooms[parent_idx].room;
+    else
       owner = (cmd->if_flag && st->tobj_room != NOWHERE)
                 ? st->tobj_room
                 : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
-    zone_room_group_record_obj(st, cmd->arg1, owner, FALSE);
+    zone_room_group_record_obj(st, cmd->arg1, owner, parent_idx, FALSE);
     return owner;
   case 'T':
   case 'V':
