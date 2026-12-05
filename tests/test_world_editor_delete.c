@@ -3503,6 +3503,51 @@ static void test_zedit_inserted_object_load_detaches_following_p_from_old_mob_ca
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
 }
 
+/* 66. Zero-cap container loads are excluded from room grouping so P stays with the surviving container */
+static void test_zedit_room_grouping_ignores_zero_cap_container_load(void)
+{
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oCoin = real_object(3001);
+
+  /* O(chest, A, cap=1) -> O(chest, B, cap=0) -> D(B) -> D(A) -> P(coin -> chest). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oChest; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 0; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = 'D'; zone_table[1].cmd[2].arg1 = rB; zone_table[1].cmd[2].arg2 = NORTH; zone_table[1].cmd[2].arg3 = 1;
+  zone_table[1].cmd[3].command = 'D'; zone_table[1].cmd[3].arg1 = rA; zone_table[1].cmd[3].arg2 = NORTH; zone_table[1].cmd[3].arg3 = 1;
+  zone_table[1].cmd[4].command = 'P'; zone_table[1].cmd[4].if_flag = 0; zone_table[1].cmd[4].arg1 = oCoin; zone_table[1].cmd[4].arg2 = 1; zone_table[1].cmd[4].arg3 = oChest;
+  zone_table[1].cmd[5].command = 'S';
+
+  /* Room B must only load O(chest, cap=0) and D(B); P belongs to A's cap=1 chest. */
+  open_zedit_from_live(db, 3001);
+  TEST_ASSERT_EQUAL_INT(2, count_commands(OLC_ZONE(db)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(db)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('D', OLC_ZONE(db)->cmd[1].command);
+
+  /* Edit B's door state and save: P(coin -> chest) must remain intact. */
+  feed_zedit(db, "e");
+  feed_zedit(db, "1");
+  feed_zedit(db, "d");
+  feed_zedit(db, "n");
+  feed_zedit(db, "0");
+  feed_zedit(db, "2");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('D', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT(2, zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('D', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -3571,5 +3616,6 @@ int main(void)
   RUN_TEST(test_zedit_save_preserves_cross_room_order_and_if_flag_predecessor);
   RUN_TEST(test_zedit_room_grouping_cascades_r_removal_to_nested_p_contents);
   RUN_TEST(test_zedit_inserted_object_load_detaches_following_p_from_old_mob_cascade);
+  RUN_TEST(test_zedit_room_grouping_ignores_zero_cap_container_load);
   return UNITY_END();
 }

@@ -130,14 +130,16 @@ room_rnum zone_room_group_step(struct zone_room_group_state *st,
     st->cmd_room = (room_rnum)cmd->arg3;
     st->tmob_room = NOWHERE;
     st->tobj_room = st->cmd_room;
-    zone_room_group_record_obj(st, cmd->arg1, st->cmd_room, -1, TRUE);
+    if (cmd->arg2 > 0)
+      zone_room_group_record_obj(st, cmd->arg1, st->cmd_room, -1, TRUE);
     return st->cmd_room;
   case 'G':
   case 'E':
     owner = (st->mob_room != NOWHERE) ? st->mob_room : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
-    zone_room_group_record_obj(st, cmd->arg1, owner, -1, FALSE);
+    if (cmd->arg2 > 0)
+      zone_room_group_record_obj(st, cmd->arg1, owner, -1, FALSE);
     return owner;
   case 'P':
     parent_idx = zone_room_group_find_obj(st, cmd->arg3);
@@ -149,7 +151,8 @@ room_rnum zone_room_group_step(struct zone_room_group_state *st,
                 : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
-    zone_room_group_record_obj(st, cmd->arg1, owner, parent_idx, FALSE);
+    if (cmd->arg2 > 0)
+      zone_room_group_record_obj(st, cmd->arg1, owner, parent_idx, FALSE);
     return owner;
   case 'T':
   case 'V':
