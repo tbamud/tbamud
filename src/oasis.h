@@ -109,6 +109,7 @@ struct oasis_olc_data {
   struct zone_data *zone;        /* used for 'zedit'         */
   unsigned long *zedit_orig_ids; /* zedit: live cmd_ids loaded at open */
   int zedit_num_orig_ids;        /* zedit: count of zedit_orig_ids     */
+  int zedit_has_orig_ids;        /* zedit: draft was opened from live  */
   int zedit_hook_disabled;       /* zedit: rows disabled by live hook  */
   struct shop_data *shop;        /* used for 'sedit'         */
   struct config_data *config;    /* used for 'cedit'         */

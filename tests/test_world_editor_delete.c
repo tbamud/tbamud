@@ -3249,6 +3249,135 @@ static void test_zedit_delete_row_in_draft_removes_live_row_by_orig_cmd_id_no_ub
   TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[1].command);
 }
+
+/* 60. Room grouping resolves P to the surviving container room after R removes another copy */
+static void test_zedit_room_grouping_uses_surviving_container_after_r(void)
+{
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oOther = real_object(3001);
+  obj_rnum oCoin = real_object(3002);
+
+  /* O(chest, A) -> O(chest, B) -> R(B, chest) -> O(other, A) -> P(coin -> chest). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oChest; zone_table[1].cmd[0].arg2 = 2; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 2; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = 'R'; zone_table[1].cmd[2].arg1 = rB;     zone_table[1].cmd[2].arg2 = oChest;
+  zone_table[1].cmd[3].command = 'O'; zone_table[1].cmd[3].arg1 = oOther; zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = rA;
+  zone_table[1].cmd[4].command = 'P'; zone_table[1].cmd[4].if_flag = 0; zone_table[1].cmd[4].arg1 = oCoin; zone_table[1].cmd[4].arg2 = 1; zone_table[1].cmd[4].arg3 = oChest;
+  zone_table[1].cmd[5].command = 'S';
+
+  /* Room B must only load O(chest, B) and R(B, chest); P belongs to surviving chest in A. */
+  open_zedit_from_live(db, 3001);
+  TEST_ASSERT_EQUAL_INT(2, count_commands(OLC_ZONE(db)->cmd));
+  TEST_ASSERT_EQUAL_CHAR('O', OLC_ZONE(db)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('R', OLC_ZONE(db)->cmd[1].command);
+
+  /* Edit B's chest cap and save: P(coin -> chest) must remain intact in zone_table. */
+  feed_zedit(db, "e");
+  feed_zedit(db, "0");
+  feed_zedit(db, "o");
+  feed_zedit(db, "3000");
+  feed_zedit(db, "3");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('R', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+}
+
+/* 61. zedit save preserves mobloaded across D and R so unconditional G/E survives */
+static void test_zedit_save_keeps_unconditional_g_after_d_and_r(void)
+{
+  struct descriptor_data *da = make_builder("RoomAZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum oB = real_object(3000);
+  obj_rnum oSword = real_object(3001);
+
+  /* M(A) -> D(A) -> O(B) -> G(sword, if=0). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'D'; zone_table[1].cmd[1].arg1 = rA; zone_table[1].cmd[1].arg2 = NORTH; zone_table[1].cmd[1].arg3 = 1;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].arg1 = oB; zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rB;
+  zone_table[1].cmd[3].command = 'G'; zone_table[1].cmd[3].if_flag = 0; zone_table[1].cmd[3].arg1 = oSword; zone_table[1].cmd[3].arg2 = 1;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(da, 3000);
+  TEST_ASSERT_EQUAL_INT(3, count_commands(OLC_ZONE(da)->cmd));
+
+  /* Edit M's cap and save: G must survive across D. */
+  feed_zedit(da, "e");
+  feed_zedit(da, "0");
+  feed_zedit(da, "m");
+  feed_zedit(da, "3000");
+  feed_zedit(da, "2");
+  feed_zedit(da, "q");
+  feed_zedit(da, "y");
+  TEST_ASSERT_NULL(da->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('D', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('G', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+}
+
+/* 62. Inserting a new M above existing E detaches E from the old mob's delete cascade */
+static void test_zedit_inserting_mob_above_existing_gear_detaches_old_mob_cascade(void)
+{
+  struct descriptor_data *del = make_builder("MobDeleter");
+  struct descriptor_data *dz = make_builder("RoomZedit");
+  room_rnum rA = real_room(3000);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum oGear = real_object(3001);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 3);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0;    zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'E'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oGear; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = WEAR_BODY;
+  zone_table[1].cmd[2].command = 'S';
+
+  open_zedit_from_live(dz, 3000);
+
+  /* Insert a new M(3001) at row 1, directly above E(3001). */
+  feed_zedit(dz, "n");
+  feed_zedit(dz, "1");
+  feed_zedit(dz, "m");
+  feed_zedit(dz, "n");
+  feed_zedit(dz, "3001");
+  feed_zedit(dz, "1");
+
+  /* Delete mob 3000: row 0 is disabled, but E(3001) now under M(3001) must survive. */
+  open_medit(del, 3000);
+  feed_medit(del, "x");
+  feed_medit(del, "y");
+
+  TEST_ASSERT_EQUAL_CHAR('*', OLC_ZONE(dz)->cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('M', OLC_ZONE(dz)->cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('E', OLC_ZONE(dz)->cmd[2].command);
+
+  feed_zedit(dz, "q");
+  feed_zedit(dz, "y");
+  TEST_ASSERT_NULL(dz->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_mobile(3001), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[1].arg1);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -3311,5 +3440,8 @@ int main(void)
   RUN_TEST(test_zedit_room_grouping_resolves_p_from_named_container_not_intervening_g);
   RUN_TEST(test_zedit_save_by_orig_cmd_ids_preserves_unconditional_p_after_other_room_delete);
   RUN_TEST(test_zedit_delete_row_in_draft_removes_live_row_by_orig_cmd_id_no_ub);
+  RUN_TEST(test_zedit_room_grouping_uses_surviving_container_after_r);
+  RUN_TEST(test_zedit_save_keeps_unconditional_g_after_d_and_r);
+  RUN_TEST(test_zedit_inserting_mob_above_existing_gear_detaches_old_mob_cascade);
   return UNITY_END();
 }

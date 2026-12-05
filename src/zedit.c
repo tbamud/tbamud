@@ -234,73 +234,119 @@ static void zedit_disable_draft_cmd_by_id(zone_rnum znum, unsigned long cmd_id)
 }
 
 /* Detach cmd_id from draft dependents of cmds[pos] before cmds[pos] is edited
- * so a subsequent delete cascade for the old live load cannot wipe rows that
- * now belong to the builder's edited load. */
-static void zedit_detach_dependent_cmd_ids(struct reset_com *cmds, int pos)
+ * or filled in as a newly inserted load row, so a subsequent delete cascade
+ * for an old live load cannot wipe rows that now belong to the builder's
+ * edited or inserted load. */
+static void zedit_detach_mob_dependents(struct reset_com *cmds, int pos)
 {
-  char old_cmd = cmds[pos].command;
+  int scan = pos + 1;
+  int tmob_owner = TRUE;
+  int tobj_owner = FALSE;
+  int *del_containers = NULL, num_del = 0, cap_del = 0;
+
+  for (; cmds[scan].command != 'S'; scan++) {
+    char next_cmd = cmds[scan].command;
+
+    if (next_cmd == 'M') {
+      break;
+    } else if (next_cmd == 'G' || next_cmd == 'E') {
+      zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
+      cmds[scan].cmd_id = 0;
+      tmob_owner = FALSE;
+      tobj_owner = TRUE;
+    } else if (next_cmd == 'P' && cmds[scan].if_flag &&
+               zone_rnum_list_contains(del_containers, num_del,
+                                       cmds[scan].arg3)) {
+      zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
+      cmds[scan].cmd_id = 0;
+      tmob_owner = FALSE;
+      tobj_owner = TRUE;
+    } else if ((next_cmd == 'T' || next_cmd == 'V') &&
+               ((cmds[scan].arg1 == MOB_TRIGGER && tmob_owner) ||
+                (cmds[scan].arg1 == OBJ_TRIGGER && tobj_owner))) {
+      cmds[scan].cmd_id = 0;
+    } else if (next_cmd == 'O' || next_cmd == 'P' ||
+               next_cmd == 'D' || next_cmd == 'R') {
+      tmob_owner = FALSE;
+      tobj_owner = FALSE;
+      num_del = 0;
+    }
+  }
+  free(del_containers);
+}
+
+static void zedit_detach_obj_dependents(struct reset_com *cmds, int pos,
+                                        int track_container, int container_rnum)
+{
   int scan = pos + 1;
   int *del_containers = NULL, num_del = 0, cap_del = 0;
 
-  if (cmds[pos].cmd_id == 0)
-    return;
+  if (track_container)
+    zone_rnum_list_add(&del_containers, &num_del, &cap_del, container_rnum);
 
-  if (old_cmd == 'M') {
-    int tmob_owner = TRUE;
-    int tobj_owner = FALSE;
+  for (; cmds[scan].command != 'S'; scan++) {
+    char next_cmd = cmds[scan].command;
 
-    for (; cmds[scan].command != 'S'; scan++) {
-      char next_cmd = cmds[scan].command;
-
-      if (next_cmd == 'M') {
-        break;
-      } else if (next_cmd == 'G' || next_cmd == 'E') {
-        zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
+    if (next_cmd == 'T' || next_cmd == 'V') {
+      if (cmds[scan].arg1 == OBJ_TRIGGER)
         cmds[scan].cmd_id = 0;
-        tmob_owner = FALSE;
-        tobj_owner = TRUE;
-      } else if (next_cmd == 'P' && cmds[scan].if_flag &&
-                 zone_rnum_list_contains(del_containers, num_del,
-                                         cmds[scan].arg3)) {
-        zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
-        cmds[scan].cmd_id = 0;
-        tmob_owner = FALSE;
-        tobj_owner = TRUE;
-      } else if ((next_cmd == 'T' || next_cmd == 'V') &&
-                 ((cmds[scan].arg1 == MOB_TRIGGER && tmob_owner) ||
-                  (cmds[scan].arg1 == OBJ_TRIGGER && tobj_owner))) {
-        cmds[scan].cmd_id = 0;
-      } else if (next_cmd == 'O' || next_cmd == 'P' ||
-                 next_cmd == 'D' || next_cmd == 'R') {
-        tmob_owner = FALSE;
-        tobj_owner = FALSE;
-        num_del = 0;
-      }
-    }
-  } else if (old_cmd == 'O' || old_cmd == 'G' ||
-             old_cmd == 'E' || old_cmd == 'P') {
-    zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[pos].arg1);
-
-    for (; cmds[scan].command != 'S'; scan++) {
-      char next_cmd = cmds[scan].command;
-
-      if (next_cmd == 'T' || next_cmd == 'V') {
-        if (cmds[scan].arg1 == OBJ_TRIGGER)
-          cmds[scan].cmd_id = 0;
-      } else if (next_cmd == 'P' && cmds[scan].if_flag &&
-                 zone_rnum_list_contains(del_containers, num_del,
-                                         cmds[scan].arg3)) {
-        zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
-        cmds[scan].cmd_id = 0;
-      } else if (next_cmd == '*') {
-        continue;
-      } else {
-        break;
-      }
+    } else if (next_cmd == 'P' && cmds[scan].if_flag &&
+               zone_rnum_list_contains(del_containers, num_del,
+                                       cmds[scan].arg3)) {
+      zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
+      cmds[scan].cmd_id = 0;
+    } else if (next_cmd == '*') {
+      continue;
+    } else {
+      break;
     }
   }
-
   free(del_containers);
+}
+
+static void zedit_detach_dependent_cmd_ids(struct reset_com *cmds, int pos,
+                                           char new_cmd)
+{
+  char old_cmd = cmds[pos].command;
+  int had_id = (cmds[pos].cmd_id != 0);
+
+  if (had_id) {
+    if (old_cmd == 'M')
+      zedit_detach_mob_dependents(cmds, pos);
+    else if (old_cmd == 'O' || old_cmd == 'G' ||
+             old_cmd == 'E' || old_cmd == 'P')
+      zedit_detach_obj_dependents(cmds, pos, TRUE, cmds[pos].arg1);
+  }
+
+  if (new_cmd == 'M' && !(had_id && old_cmd == 'M'))
+    zedit_detach_mob_dependents(cmds, pos);
+  else if ((new_cmd == 'O' || new_cmd == 'G' ||
+            new_cmd == 'E' || new_cmd == 'P') &&
+           !(had_id && (old_cmd == 'O' || old_cmd == 'G' ||
+                        old_cmd == 'E' || old_cmd == 'P')))
+    zedit_detach_obj_dependents(cmds, pos, FALSE, NOTHING);
+}
+
+static int zedit_cmd_id_claimed_by_other_draft(struct descriptor_data *self,
+                                               zone_rnum znum,
+                                               unsigned long cmd_id)
+{
+  struct descriptor_data *dsc;
+  int i;
+
+  if (cmd_id == 0)
+    return FALSE;
+
+  for (dsc = descriptor_list; dsc; dsc = dsc->next) {
+    if (dsc == self || !dsc->olc || STATE(dsc) != CON_ZEDIT ||
+        OLC_ZNUM(dsc) != znum || !OLC(dsc)->zedit_orig_ids)
+      continue;
+    for (i = 0; i < OLC(dsc)->zedit_num_orig_ids; i++) {
+      if (OLC(dsc)->zedit_orig_ids[i] == cmd_id)
+        return TRUE;
+    }
+  }
+  return FALSE;
 }
 
 void zedit_setup(struct descriptor_data *d, int room_num)
@@ -339,6 +385,7 @@ void zedit_setup(struct descriptor_data *d, int room_num)
   free(OLC(d)->zedit_orig_ids);
   OLC(d)->zedit_orig_ids = NULL;
   OLC(d)->zedit_num_orig_ids = 0;
+  OLC(d)->zedit_has_orig_ids = TRUE;
   OLC(d)->zedit_hook_disabled = 0;
 
   /* Add all entries in zone_table that relate to this room, using the shared
@@ -349,7 +396,9 @@ void zedit_setup(struct descriptor_data *d, int room_num)
   while (ZCMD(OLC_ZNUM(d), subcmd).command != 'S') {
     room_rnum owner = zone_room_group_step(&st, &ZCMD(OLC_ZNUM(d), subcmd));
 
-    if (owner == (room_rnum)room_num) {
+    if (owner == (room_rnum)room_num &&
+        !zedit_cmd_id_claimed_by_other_draft(d, OLC_ZNUM(d),
+                                             ZCMD(OLC_ZNUM(d), subcmd).cmd_id)) {
       struct reset_com entry;
 
       if (ZCMD(OLC_ZNUM(d), subcmd).cmd_id == 0)
@@ -753,7 +802,7 @@ static void zedit_save_internally(struct descriptor_data *d)
    * concurrent deletes in other rooms cannot shift unrelated commands into or
    * out of this save. */
   if (OLC_ZONE(d)->age) {
-    if (OLC(d)->zedit_num_orig_ids > 0)
+    if (OLC(d)->zedit_has_orig_ids)
       remove_zone_commands_by_ids(OLC_ZNUM(d), OLC(d)->zedit_orig_ids,
                                   OLC(d)->zedit_num_orig_ids);
     else
@@ -872,6 +921,14 @@ static void zedit_save_internally(struct descriptor_data *d)
             num_del = 0;
           }
           continue;
+        case 'D':
+        case 'R':
+          /* In reset_zone(), D and R clear tmob/tobj but preserve mob, so
+           * keep mobloaded intact for subsequent G/E commands. */
+          objloaded = FALSE;
+          tmob_valid = tobj_valid = FALSE;
+          num_del = 0;
+          break;
         default:
           mobloaded = objloaded = FALSE;
           tmob_valid = tobj_valid = FALSE;
@@ -1500,7 +1557,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       if (!cmd || (strchr("MOPEDGRTV", cmd) == NULL)) {
         write_to_output(d, "Invalid choice, try again : ");
       } else {
-        zedit_detach_dependent_cmd_ids(OLC_ZONE(d)->cmd, OLC_VAL(d));
+        zedit_detach_dependent_cmd_ids(OLC_ZONE(d)->cmd, OLC_VAL(d), cmd);
         OLC_CMD(d).command = cmd;
         OLC_CMD(d).orig_cmd = '\0';
         OLC_CMD(d).cmd_id = 0;
