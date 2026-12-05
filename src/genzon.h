@@ -20,6 +20,11 @@ struct zone_room_group_obj {
   bool alive;
 };
 
+struct zone_room_group_count {
+  int obj_rnum;
+  int min_count;
+};
+
 struct zone_room_group_state {
   room_rnum cmd_room;
   room_rnum mob_room;
@@ -28,6 +33,9 @@ struct zone_room_group_state {
   struct zone_room_group_obj *obj_rooms;
   int num_obj_rooms;
   int cap_obj_rooms;
+  struct zone_room_group_count *obj_counts;
+  int num_obj_counts;
+  int cap_obj_counts;
 };
 
 void zone_room_group_init(struct zone_room_group_state *st);

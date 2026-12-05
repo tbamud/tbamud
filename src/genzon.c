@@ -36,6 +36,9 @@ void zone_room_group_init(struct zone_room_group_state *st)
   st->obj_rooms = NULL;
   st->num_obj_rooms = 0;
   st->cap_obj_rooms = 0;
+  st->obj_counts = NULL;
+  st->num_obj_counts = 0;
+  st->cap_obj_counts = 0;
 }
 
 void zone_room_group_free(struct zone_room_group_state *st)
@@ -44,6 +47,47 @@ void zone_room_group_free(struct zone_room_group_state *st)
   st->obj_rooms = NULL;
   st->num_obj_rooms = 0;
   st->cap_obj_rooms = 0;
+  free(st->obj_counts);
+  st->obj_counts = NULL;
+  st->num_obj_counts = 0;
+  st->cap_obj_counts = 0;
+}
+
+static int zone_room_group_get_min_count(const struct zone_room_group_state *st,
+                                         int obj_rnum)
+{
+  int i;
+
+  for (i = 0; i < st->num_obj_counts; i++) {
+    if (st->obj_counts[i].obj_rnum == obj_rnum)
+      return st->obj_counts[i].min_count;
+  }
+  return 0;
+}
+
+static void zone_room_group_adj_min_count(struct zone_room_group_state *st,
+                                          int obj_rnum, int delta)
+{
+  int i;
+
+  for (i = 0; i < st->num_obj_counts; i++) {
+    if (st->obj_counts[i].obj_rnum == obj_rnum) {
+      int next = st->obj_counts[i].min_count + delta;
+      st->obj_counts[i].min_count = next > 0 ? next : 0;
+      return;
+    }
+  }
+  if (delta <= 0)
+    return;
+
+  if (st->num_obj_counts >= st->cap_obj_counts) {
+    int new_cap = st->cap_obj_counts ? st->cap_obj_counts * 2 : 16;
+    RECREATE(st->obj_counts, struct zone_room_group_count, new_cap);
+    st->cap_obj_counts = new_cap;
+  }
+  st->obj_counts[st->num_obj_counts].obj_rnum = obj_rnum;
+  st->obj_counts[st->num_obj_counts].min_count = delta;
+  st->num_obj_counts++;
 }
 
 static int zone_room_group_record_obj(struct zone_room_group_state *st,
@@ -83,11 +127,14 @@ static void zone_room_group_remove_floor_obj(struct zone_room_group_state *st,
         st->obj_rooms[i].obj_rnum == obj_rnum &&
         st->obj_rooms[i].room == room) {
       st->obj_rooms[i].alive = FALSE;
+      zone_room_group_adj_min_count(st, st->obj_rooms[i].obj_rnum, -1);
       for (j = i + 1; j < st->num_obj_rooms; j++) {
         if (st->obj_rooms[j].alive &&
             st->obj_rooms[j].parent >= 0 &&
-            !st->obj_rooms[st->obj_rooms[j].parent].alive)
+            !st->obj_rooms[st->obj_rooms[j].parent].alive) {
           st->obj_rooms[j].alive = FALSE;
+          zone_room_group_adj_min_count(st, st->obj_rooms[j].obj_rnum, -1);
+        }
       }
       return;
     }
@@ -130,15 +177,18 @@ room_rnum zone_room_group_step(struct zone_room_group_state *st,
     st->cmd_room = (room_rnum)cmd->arg3;
     st->tmob_room = NOWHERE;
     st->tobj_room = st->cmd_room;
-    if (cmd->arg2 > 0)
+    if (zone_room_group_get_min_count(st, cmd->arg1) < cmd->arg2) {
       zone_room_group_record_obj(st, cmd->arg1, st->cmd_room, -1, TRUE);
+      if (!cmd->if_flag)
+        zone_room_group_adj_min_count(st, cmd->arg1, 1);
+    }
     return st->cmd_room;
   case 'G':
   case 'E':
     owner = (st->mob_room != NOWHERE) ? st->mob_room : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
-    if (cmd->arg2 > 0)
+    if (zone_room_group_get_min_count(st, cmd->arg1) < cmd->arg2)
       zone_room_group_record_obj(st, cmd->arg1, owner, -1, FALSE);
     return owner;
   case 'P':
@@ -151,7 +201,7 @@ room_rnum zone_room_group_step(struct zone_room_group_state *st,
                 : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
-    if (cmd->arg2 > 0)
+    if (zone_room_group_get_min_count(st, cmd->arg1) < cmd->arg2)
       zone_room_group_record_obj(st, cmd->arg1, owner, parent_idx, FALSE);
     return owner;
   case 'T':

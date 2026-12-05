@@ -838,8 +838,55 @@ static void zedit_apply_saved_commands_in_place(zone_rnum znum,
       }
     }
 
-    if (!placed)
-      add_cmd_to_list(&(zone_table[znum].cmd), &entry, ++last_live_pos);
+    if (!placed) {
+      int ins_pos = last_live_pos + 1;
+
+      /* If inserting before any previous draft row, prefer the slot right
+       * before the next surviving draft row (when it is unconditional) rather
+       * than scattering the row to index 0 of the zone. */
+      if (last_live_pos < 0) {
+        int next_k;
+        for (next_k = k + 1; next_k < num_saved; next_k++) {
+          if (saved[next_k].orig_cmd_id != 0) {
+            int live_idx;
+            for (live_idx = 0; zone_table[znum].cmd[live_idx].command != 'S'; live_idx++) {
+              if (zone_table[znum].cmd[live_idx].cmd_id == saved[next_k].orig_cmd_id) {
+                if (!zone_table[znum].cmd[live_idx].if_flag)
+                  ins_pos = live_idx;
+                break;
+              }
+            }
+            break;
+          }
+        }
+      }
+
+      /* An unconditional new row must not split a foreign conditional chain
+       * hanging off the previous live command; advance past any consecutive
+       * foreign if_flag == 1 rows so their predecessor is unchanged. */
+      if (!entry.if_flag) {
+        while (zone_table[znum].cmd[ins_pos].command != 'S' &&
+               zone_table[znum].cmd[ins_pos].if_flag) {
+          unsigned long cur_id = zone_table[znum].cmd[ins_pos].cmd_id;
+          int is_ours = FALSE;
+          if (cur_id != 0) {
+            int next_k;
+            for (next_k = k + 1; next_k < num_saved; next_k++) {
+              if (saved[next_k].orig_cmd_id == cur_id) {
+                is_ours = TRUE;
+                break;
+              }
+            }
+          }
+          if (is_ours)
+            break;
+          ins_pos++;
+        }
+      }
+
+      add_cmd_to_list(&(zone_table[znum].cmd), &entry, ins_pos);
+      last_live_pos = ins_pos;
+    }
   }
 }
 

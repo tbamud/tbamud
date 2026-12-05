@@ -3548,6 +3548,79 @@ static void test_zedit_room_grouping_ignores_zero_cap_container_load(void)
   TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
 }
 
+/* 67. Cap-exhausted container load in another room does not shadow earlier surviving container */
+static void test_zedit_room_grouping_ignores_cap_exhausted_container_load(void)
+{
+  struct descriptor_data *db = make_builder("RoomBZedit");
+  room_rnum rA = real_room(3000);
+  room_rnum rB = real_room(3001);
+  obj_rnum oChest = real_object(3000);
+  obj_rnum oCoin = real_object(3001);
+
+  /* O(chest, A, cap=1) -> O(chest, B, cap=1) -> D(B) -> D(A) -> P(coin -> chest). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 6);
+  zone_table[1].cmd[0].command = 'O'; zone_table[1].cmd[0].arg1 = oChest; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rA;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].arg1 = oChest; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rB;
+  zone_table[1].cmd[2].command = 'D'; zone_table[1].cmd[2].arg1 = rB; zone_table[1].cmd[2].arg2 = NORTH; zone_table[1].cmd[2].arg3 = 1;
+  zone_table[1].cmd[3].command = 'D'; zone_table[1].cmd[3].arg1 = rA; zone_table[1].cmd[3].arg2 = NORTH; zone_table[1].cmd[3].arg3 = 1;
+  zone_table[1].cmd[4].command = 'P'; zone_table[1].cmd[4].if_flag = 0; zone_table[1].cmd[4].arg1 = oCoin; zone_table[1].cmd[4].arg2 = 1; zone_table[1].cmd[4].arg3 = oChest;
+  zone_table[1].cmd[5].command = 'S';
+
+  /* Room B's O(chest, cap=1) can never load after A's cap=1 chest; P belongs to A. */
+  open_zedit_from_live(db, 3001);
+  TEST_ASSERT_EQUAL_INT(2, count_commands(OLC_ZONE(db)->cmd));
+
+  /* Delete B's never-loading chest and save: P(coin -> chest) must survive. */
+  feed_zedit(db, "d");
+  feed_zedit(db, "0");
+  feed_zedit(db, "q");
+  feed_zedit(db, "y");
+  TEST_ASSERT_NULL(db->olc);
+
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('D', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('D', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_CHAR('P', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+}
+
+/* 68. Inserting an unconditional row skips past a foreign conditional chain so its predecessor is preserved */
+static void test_zedit_unconditional_insert_skips_foreign_conditional_chain(void)
+{
+  struct descriptor_data *dx = make_builder("RoomXZedit");
+  room_rnum rX = real_room(3000);
+  room_rnum rY = real_room(3001);
+  mob_rnum m0 = real_mobile(3000);
+  obj_rnum oY = real_object(3001);
+
+  /* M(X) -> O(Y, if=1). Insert unconditional O(X, 3002) at row 1 of X's draft. */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 3);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = m0; zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = oY; zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'S';
+
+  open_zedit_from_live(dx, 3000);
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "o");
+  feed_zedit(dx, "n");
+  feed_zedit(dx, "3002");
+  feed_zedit(dx, "1");
+  feed_zedit(dx, "q");
+  feed_zedit(dx, "y");
+  TEST_ASSERT_NULL(dx->olc);
+
+  /* O(Y, if=1) must remain directly after M(X), with the new unconditional O(X) after it. */
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT((int)rY, zone_table[1].cmd[1].arg3);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+  TEST_ASSERT_EQUAL_INT((int)rX, zone_table[1].cmd[2].arg3);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[3].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -3617,5 +3690,7 @@ int main(void)
   RUN_TEST(test_zedit_room_grouping_cascades_r_removal_to_nested_p_contents);
   RUN_TEST(test_zedit_inserted_object_load_detaches_following_p_from_old_mob_cascade);
   RUN_TEST(test_zedit_room_grouping_ignores_zero_cap_container_load);
+  RUN_TEST(test_zedit_room_grouping_ignores_cap_exhausted_container_load);
+  RUN_TEST(test_zedit_unconditional_insert_skips_foreign_conditional_chain);
   return UNITY_END();
 }
