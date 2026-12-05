@@ -4767,6 +4767,196 @@ static void test_genzon_empty_world_and_zone_table_nowhere_guards(void)
   zone_room_group_free(&st);
 }
 
+/* Zone 292 shape: M(Leonna, X) -> O(cloak, Y, if=1) -> O(dreamblade, Y, if=1)
+ * -> E(jerkin, X, if=1).  Leonna's E only runs when her M loaded. */
+static void load_zone292_leonna_chain(void)
+{
+  room_rnum rX = real_room(3000), rY = real_room(3001);
+
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = real_mobile(3000); zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = real_object(3000); zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = real_object(3002); zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rY;
+  zone_table[1].cmd[3].command = 'E'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = real_object(3001); zone_table[1].cmd[3].arg2 = 1; zone_table[1].cmd[3].arg3 = WEAR_BODY;
+  zone_table[1].cmd[4].command = 'S';
+}
+
+/* 86. Editing draft row 0 keeps its live if_flag (Zone 292), while turning row 1
+ * unconditional inside the chain refuses with an edit-specific hint. */
+static void test_zedit_row0_edit_keeps_live_if_flag_zone292(void)
+{
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+
+  load_zone292_leonna_chain();
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "e"); feed_zedit(dy, "0"); feed_zedit(dy, "o");
+  feed_zedit(dy, "3000"); feed_zedit(dy, "2");
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NULL(dy->olc);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT(2, zone_table[1].cmd[1].arg2);
+  TEST_ASSERT_EQUAL_INT(1, zone_table[1].cmd[1].if_flag);
+
+  /* Turning row 1 (dreamblade) from if=1 to if=0 before Leonna's E is refused
+   * with edit-specific advice (not insert advice). */
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "e"); feed_zedit(dy, "1"); feed_zedit(dy, "o");
+  feed_zedit(dy, "n"); feed_zedit(dy, "3002"); feed_zedit(dy, "1");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "keep its type, target, and if-flag"));
+  TEST_ASSERT_NULL(strstr(out_buf, "Try inserting"));
+  TEST_ASSERT_EQUAL_INT(1, zone_table[1].cmd[2].if_flag);
+  feed_zedit(dy, "q"); feed_zedit(dy, "n");
+  TEST_ASSERT_NULL(dy->olc);
+}
+
+/* 87. Unconditional insert is refused inside another room's if_flag chain even
+ * through an own if_flag == 1 row, suggesting if-flag 'y'; appending after the
+ * chain (or making it conditional) saves cleanly. */
+static void test_zedit_uncond_insert_refused_inside_foreign_chain_through_own_row(void)
+{
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+
+  load_zone292_leonna_chain();
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "n"); feed_zedit(dy, "1"); feed_zedit(dy, "o");
+  feed_zedit(dy, "n"); feed_zedit(dy, "3000"); feed_zedit(dy, "5");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "if-flag 'y'"));
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[4].command);
+
+  feed_zedit(dy, "d"); feed_zedit(dy, "1");
+  feed_zedit(dy, "n"); feed_zedit(dy, "2"); feed_zedit(dy, "o");
+  feed_zedit(dy, "n"); feed_zedit(dy, "3000"); feed_zedit(dy, "5");
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NULL(dy->olc);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[3].command);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[4].command);
+  TEST_ASSERT_EQUAL_INT(0, zone_table[1].cmd[4].if_flag);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[5].command);
+}
+
+/* 88. Zones 61/257 shape: two sides of one door chained across rooms.
+ * Changing only Y's door state saves and keeps the live if_flag. */
+static void test_zedit_row0_door_state_edit_keeps_if_flag(void)
+{
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+  room_rnum rX = real_room(3000), rY = real_room(3001), rZ = real_room(3002);
+
+  /* M(X) -> D(Y, north, if=1) -> D(Z, south, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = real_mobile(3000); zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'D'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = rY; zone_table[1].cmd[1].arg2 = NORTH; zone_table[1].cmd[1].arg3 = 1;
+  zone_table[1].cmd[2].command = 'D'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = rZ; zone_table[1].cmd[2].arg2 = SOUTH; zone_table[1].cmd[2].arg3 = 1;
+  zone_table[1].cmd[3].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "e"); feed_zedit(dy, "0"); feed_zedit(dy, "d");
+  feed_zedit(dy, "0"); feed_zedit(dy, "2");
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NULL(dy->olc);
+  TEST_ASSERT_EQUAL_INT(2, zone_table[1].cmd[1].arg3);
+  TEST_ASSERT_EQUAL_INT(1, zone_table[1].cmd[1].if_flag);
+}
+
+/* 89. Changing only an E command's wear slot before a foreign if_flag == 1 row saves cleanly */
+static void test_zedit_e_wear_slot_edit_allowed_before_foreign_conditional(void)
+{
+  struct descriptor_data *dx = make_builder("RoomXZedit");
+  room_rnum rX = real_room(3000), rY = real_room(3001);
+  char slotbuf[16];
+
+  /* Zone 65 shape: M(X) -> E(key, X, WEAR_HOLD, if=1) -> O(treasure, Y, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 4);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = real_mobile(3000); zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'E'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = real_object(3000); zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = WEAR_HOLD;
+  zone_table[1].cmd[2].command = 'O'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = real_object(3001); zone_table[1].cmd[2].arg2 = 1; zone_table[1].cmd[2].arg3 = rY;
+  zone_table[1].cmd[3].command = 'S';
+
+  snprintf(slotbuf, sizeof(slotbuf), "%d", WEAR_WIELD + 1);
+  open_zedit_from_live(dx, 3000);
+  feed_zedit(dx, "e"); feed_zedit(dx, "1"); feed_zedit(dx, "e");
+  feed_zedit(dx, "y"); feed_zedit(dx, "3000"); feed_zedit(dx, "1");
+  feed_zedit(dx, slotbuf);
+  feed_zedit(dx, "q"); feed_zedit(dx, "y");
+  TEST_ASSERT_NULL(dx->olc);
+  TEST_ASSERT_EQUAL_CHAR('E', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_INT(WEAR_WIELD, zone_table[1].cmd[1].arg3);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[2].command);
+}
+
+/* 90. Zone 269 shape: deleting an unconditional root through an own if_flag == 1
+ * row before a foreign if_flag == 1 row is refused with a delete-specific hint */
+static void test_zedit_delete_uncond_root_through_own_conditional_refused_zone269(void)
+{
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+  room_rnum rX = real_room(3000), rY = real_room(3001), rZ = real_room(3002);
+
+  /* D(Z, if=0) -> O(Y, if=0) -> D(Y, if=1) -> D(X, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 5);
+  zone_table[1].cmd[0].command = 'D'; zone_table[1].cmd[0].if_flag = 0; zone_table[1].cmd[0].arg1 = rZ; zone_table[1].cmd[0].arg2 = NORTH; zone_table[1].cmd[0].arg3 = 1;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 0; zone_table[1].cmd[1].arg1 = real_object(3000); zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'D'; zone_table[1].cmd[2].if_flag = 1; zone_table[1].cmd[2].arg1 = rY; zone_table[1].cmd[2].arg2 = NORTH; zone_table[1].cmd[2].arg3 = 1;
+  zone_table[1].cmd[3].command = 'D'; zone_table[1].cmd[3].if_flag = 1; zone_table[1].cmd[3].arg1 = rX; zone_table[1].cmd[3].arg2 = SOUTH; zone_table[1].cmd[3].arg3 = 2;
+  zone_table[1].cmd[4].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  feed_zedit(dy, "d"); feed_zedit(dy, "0");
+  out_buf[0] = '\0'; out_len = 0;
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NOT_NULL(dy->olc);
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "Cannot save"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "room 3000"));
+  TEST_ASSERT_NOT_NULL(strstr(out_buf, "before deleting it"));
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[1].command);
+  feed_zedit(dy, "q"); feed_zedit(dy, "n");
+  TEST_ASSERT_NULL(dy->olc);
+}
+
+/* 91. Draft row 0 that kept if_flag == 1 from live clears if_flag to 0 if its
+ * live slot was concurrently deleted before save, so it does not land dead at row 0 */
+static void test_zedit_row0_dead_live_slot_clears_if_flag_on_save(void)
+{
+  struct descriptor_data *dy = make_builder("RoomYZedit");
+  room_rnum rX = real_room(3000), rY = real_room(3001);
+
+  /* Live: 0: M(X), 1: O(o0, Y, if=1). */
+  free(zone_table[1].cmd);
+  CREATE(zone_table[1].cmd, struct reset_com, 3);
+  zone_table[1].cmd[0].command = 'M'; zone_table[1].cmd[0].arg1 = real_mobile(3000); zone_table[1].cmd[0].arg2 = 1; zone_table[1].cmd[0].arg3 = rX;
+  zone_table[1].cmd[1].command = 'O'; zone_table[1].cmd[1].if_flag = 1; zone_table[1].cmd[1].arg1 = real_object(3000); zone_table[1].cmd[1].arg2 = 1; zone_table[1].cmd[1].arg3 = rY;
+  zone_table[1].cmd[2].command = 'S';
+
+  open_zedit_from_live(dy, 3001);
+  /* Repoint row 0 from o0 to o1 (detaches cmd_id while keeping orig_cmd_id and if_flag=1). */
+  feed_zedit(dy, "e"); feed_zedit(dy, "0"); feed_zedit(dy, "o");
+  feed_zedit(dy, "3001"); feed_zedit(dy, "1");
+  TEST_ASSERT_EQUAL_INT(1, OLC_ZONE(dy)->cmd[0].if_flag);
+
+  /* Concurrently delete live row 1 (o0) so row 0's live slot is gone before save. */
+  delete_live_zone_command(1, 1);
+
+  feed_zedit(dy, "q"); feed_zedit(dy, "y");
+  TEST_ASSERT_NULL(dy->olc);
+  TEST_ASSERT_EQUAL_CHAR('O', zone_table[1].cmd[0].command);
+  TEST_ASSERT_EQUAL_INT((int)real_object(3001), zone_table[1].cmd[0].arg1);
+  TEST_ASSERT_EQUAL_INT(0, zone_table[1].cmd[0].if_flag);
+  TEST_ASSERT_EQUAL_CHAR('M', zone_table[1].cmd[1].command);
+  TEST_ASSERT_EQUAL_CHAR('S', zone_table[1].cmd[2].command);
+}
+
 int main(void)
 {
   UNITY_BEGIN();
@@ -4855,5 +5045,11 @@ int main(void)
   RUN_TEST(test_zedit_m_to_o_type_change_clears_stale_arg1);
   RUN_TEST(test_zedit_refuses_conflicts_across_conditional_and_fallible_barriers);
   RUN_TEST(test_genzon_empty_world_and_zone_table_nowhere_guards);
+  RUN_TEST(test_zedit_row0_edit_keeps_live_if_flag_zone292);
+  RUN_TEST(test_zedit_uncond_insert_refused_inside_foreign_chain_through_own_row);
+  RUN_TEST(test_zedit_row0_door_state_edit_keeps_if_flag);
+  RUN_TEST(test_zedit_e_wear_slot_edit_allowed_before_foreign_conditional);
+  RUN_TEST(test_zedit_delete_uncond_root_through_own_conditional_refused_zone269);
+  RUN_TEST(test_zedit_row0_dead_live_slot_clears_if_flag_on_save);
   return UNITY_END();
 }

@@ -1007,6 +1007,27 @@ static int zedit_find_trig_register_conflict(const struct reset_com *cmds,
   return -1;
 }
 
+/* First foreign row in the contiguous if_flag == 1 run starting at
+ * cmds[start], or -1.  Each row of that run executes only if the row before
+ * start and every earlier row of the run succeeded.  An unconditional row
+ * placed before start (or an edit altering gating before the run) can affect
+ * every row in the run, so whole_run walks all of them; otherwise only
+ * cmds[start] is checked. */
+static int zedit_first_foreign_in_chain(const struct reset_com *cmds,
+                                        const unsigned char *is_foreign,
+                                        int start, bool whole_run)
+{
+  int i;
+
+  for (i = start; cmds[i].command != 'S' && cmds[i].if_flag; i++) {
+    if (is_foreign[i])
+      return i;
+    if (!whole_run)
+      break;
+  }
+  return -1;
+}
+
 /* Choose an insertion index in cmds[] for saved[k] (when it has no surviving
  * live slot), checking that placement neither splits a foreign if_flag chain
  * nor clobbers mob/tmob/tobj state read by a later foreign command.
@@ -1016,7 +1037,8 @@ static int zedit_resolve_insert_pos(const struct reset_com *cmds,
                                     const unsigned char *is_foreign,
                                     const struct reset_com *saved,
                                     int num_saved, int k, int last_live_pos,
-                                    int *out_conflict_idx)
+                                    int *out_conflict_idx,
+                                    bool *out_uncond_chain)
 {
   const struct reset_com *entry = &saved[k];
   int ins_pos = last_live_pos + 1;
@@ -1024,6 +1046,8 @@ static int zedit_resolve_insert_pos(const struct reset_com *cmds,
 
   if (out_conflict_idx)
     *out_conflict_idx = -1;
+  if (out_uncond_chain)
+    *out_uncond_chain = FALSE;
 
   /* If inserting before any previous draft row, prefer the slot right
    * before the next surviving draft row (when it is unconditional) rather
@@ -1061,14 +1085,24 @@ static int zedit_resolve_insert_pos(const struct reset_com *cmds,
     }
   }
 
-  /* 1. last_cmd conflict: entry cannot land directly in front of a foreign
-   *    if_flag == 1 row if entry can change last_cmd. */
-  if (cmds[ins_pos].command != 'S' &&
-      is_foreign[ins_pos] &&
-      cmds[ins_pos].if_flag &&
-      zedit_insert_changes_last_cmd(entry)) {
+  /* 1. last_cmd conflict: entry cannot land before a foreign if_flag == 1 row
+   *    if entry can change last_cmd.  An unconditional insert can flip
+   *    last_cmd from 0 to 1, letting any later foreign row in the contiguous
+   *    if_flag == 1 run execute without its anchor, so walk the whole run. */
+  if (zedit_insert_changes_last_cmd(entry) &&
+      (conflict = zedit_first_foreign_in_chain(cmds, is_foreign, ins_pos,
+                                               !entry->if_flag)) >= 0) {
     if (out_conflict_idx)
-      *out_conflict_idx = ins_pos;
+      *out_conflict_idx = conflict;
+    if (out_uncond_chain && !entry->if_flag && conflict > ins_pos &&
+        entry->command != 'M') {
+      bool tmob_1, tmob_0, tobj_1, tobj_0;
+      zedit_entry_trig_perturb(entry, &tmob_1, &tmob_0, &tobj_1, &tobj_0);
+      if (zedit_find_trig_register_conflict(cmds, is_foreign, ins_pos,
+                                            tmob_1, tmob_0,
+                                            tobj_1, tobj_0) < 0)
+        *out_uncond_chain = TRUE;
+    }
     return -1;
   }
 
@@ -1158,7 +1192,8 @@ static void zedit_capture_entering_state(const struct zone_room_group_state *st,
 static void zedit_report_room_conflict(struct descriptor_data *d,
                                        const char *action, char my_cmd,
                                        int draft_row, room_rnum croom,
-                                       char ccmd, int if_flag)
+                                       char ccmd, int if_flag,
+                                       bool uncond_chain)
 {
   bool has_room = (croom != NOWHERE && top_of_world != NOWHERE &&
                    croom <= top_of_world);
@@ -1183,12 +1218,31 @@ static void zedit_report_room_conflict(struct descriptor_data *d,
         action, my_cmd, ccmd);
   }
 
-  if (my_cmd == 'G' || my_cmd == 'E')
+  if (strcmp(action, "editing") == 0) {
+    if (has_room)
+      write_to_output(d,
+        "Room %d's command depends on this row; keep its type, target, and if-flag, or insert a new command elsewhere.\r\n",
+        world[croom].number);
+    else
+      write_to_output(d,
+        "Another room's command depends on this row; keep its type, target, and if-flag, or insert a new command elsewhere.\r\n");
+  } else if (strcmp(action, "deleting") == 0) {
+    if (has_room)
+      write_to_output(d,
+        "Room %d's conditional command depends on this row; adjust that room first before deleting it.\r\n",
+        world[croom].number);
+    else
+      write_to_output(d,
+        "Another room's conditional command depends on this row; adjust that room first before deleting it.\r\n");
+  } else if (my_cmd == 'G' || my_cmd == 'E') {
     write_to_output(d, "Try inserting it earlier in this room's command list.\r\n");
-  else if (if_flag)
+  } else if (if_flag) {
     write_to_output(d, "Try making it unconditional (if-flag 'n') or inserting it at another position.\r\n");
-  else
+  } else if (uncond_chain) {
+    write_to_output(d, "Try making it conditional (if-flag 'y') or inserting it at another position.\r\n");
+  } else {
     write_to_output(d, "Try inserting it at another position.\r\n");
+  }
 }
 
 /* Pre-flight dry-run of in-place application on a shallow copy of the live
@@ -1274,16 +1328,17 @@ static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
     sim_inserted[sim_len] = FALSE;
     sim_saved_idx[sim_len] = -1;
 
-    /* Deleting an unconditional root immediately before a surviving foreign
-     * if_flag == 1 row re-parents that foreign row onto an unrelated prior
-     * command even if both happen to succeed on a cold boot. */
+    /* Deleting an unconditional root before a contiguous if_flag == 1 run
+     * containing a surviving foreign row re-parents that foreign row onto an
+     * unrelated prior command even if both happen to succeed on a cold boot. */
     if (deleted_uncond_before && sim_foreign[sim_len] && lcmd->if_flag) {
       zedit_report_room_conflict(d, "deleting", deleted_uncond_cmd, -1,
-                                 pre.owner, lcmd->command, 0);
+                                 pre.owner, lcmd->command, 0, FALSE);
       ok = FALSE;
       break;
     }
-    deleted_uncond_before = FALSE;
+    if (!lcmd->if_flag)
+      deleted_uncond_before = FALSE;
     sim_len++;
   }
   zone_room_group_free(&st);
@@ -1319,15 +1374,17 @@ static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
 
     if (!placed) {
       int conflict_idx = -1;
+      bool uncond_chain = FALSE;
       int ins_pos = zedit_resolve_insert_pos(sim, sim_foreign, saved, num_saved,
-                                             k, last_live_pos, &conflict_idx);
+                                             k, last_live_pos, &conflict_idx,
+                                             &uncond_chain);
       if (ins_pos < 0) {
         char ccmd = (conflict_idx >= 0) ? sim[conflict_idx].command : '?';
         room_rnum croom = (conflict_idx >= 0) ? sim_pre[conflict_idx].owner : NOWHERE;
         int draft_row = saved_draft_idx ? saved_draft_idx[k] : k;
 
         zedit_report_room_conflict(d, "inserting", entry.command, draft_row,
-                                   croom, ccmd, entry.if_flag);
+                                   croom, ccmd, entry.if_flag, uncond_chain);
         ok = FALSE;
         break;
       }
@@ -1376,22 +1433,27 @@ static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
                   ? saved_draft_idx[sim_saved_idx[p]] : sim_saved_idx[p];
 
     /* Changing type, if_flag, or (for loads) target entity or zero/non-zero cap
-     * directly in front of a foreign if_flag == 1 row alters its warm-reset
-     * gating. */
-    if (sim[p + 1].command != 'S' && sim_foreign[p + 1] && sim[p + 1].if_flag) {
-      bool cap_zero_changed = is_load && ((orig->arg2 <= 0) != (entry->arg2 <= 0));
-      bool target_changed = is_load &&
-                            ((entry->arg1 != orig->arg1) ||
-                             (entry->command == 'P' && entry->arg3 != orig->arg3) ||
-                             (entry->command == 'E' && entry->arg3 != orig->arg3));
-      if (entry->command != orig->command ||
-          entry->if_flag != orig->if_flag ||
-          target_changed || cap_zero_changed) {
-        zedit_report_room_conflict(d, "editing", entry->command, draft_row,
-                                   sim_pre[p + 1].owner, sim[p + 1].command,
-                                   entry->if_flag);
-        ok = FALSE;
-        break;
+     * before a contiguous if_flag == 1 run containing a foreign row alters that
+     * foreign row's warm-reset gating (and turning if_flag 1 -> 0 can let a
+     * foreign row execute without its anchor).  For 'E', changing only the wear
+     * slot (arg3) does not affect last_cmd because zedit validates 0..NUM_WEARS-1
+     * and reset_zone() always succeeds for any valid slot. */
+    {
+      int f = zedit_first_foreign_in_chain(sim, sim_foreign, p + 1, TRUE);
+      if (f >= 0) {
+        bool cap_zero_changed = is_load && ((orig->arg2 <= 0) != (entry->arg2 <= 0));
+        bool target_changed = is_load &&
+                              ((entry->arg1 != orig->arg1) ||
+                               (entry->command == 'P' && entry->arg3 != orig->arg3));
+        if (entry->command != orig->command ||
+            entry->if_flag != orig->if_flag ||
+            target_changed || cap_zero_changed) {
+          zedit_report_room_conflict(d, "editing", entry->command, draft_row,
+                                     sim_pre[f].owner, sim[f].command,
+                                     entry->if_flag, FALSE);
+          ok = FALSE;
+          break;
+        }
       }
     }
 
@@ -1404,7 +1466,7 @@ static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
       if (conflict >= 0) {
         zedit_report_room_conflict(d, "editing", entry->command, draft_row,
                                    sim_pre[conflict].owner, sim[conflict].command,
-                                   entry->if_flag);
+                                   entry->if_flag, FALSE);
         ok = FALSE;
         break;
       }
@@ -1425,7 +1487,7 @@ static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
       if (conflict >= 0) {
         zedit_report_room_conflict(d, "editing", entry->command, draft_row,
                                    sim_pre[conflict].owner, sim[conflict].command,
-                                   entry->if_flag);
+                                   entry->if_flag, FALSE);
         ok = FALSE;
         break;
       }
@@ -1503,10 +1565,10 @@ static bool zedit_check_in_place_conflicts(struct descriptor_data *d,
             zedit_report_room_conflict(d,
               sim_inserted[culprit] ? "inserting" : "editing",
               sim[culprit].command, dr, pre->owner, cmd->command,
-              sim[culprit].if_flag);
+              sim[culprit].if_flag, FALSE);
           } else {
             zedit_report_room_conflict(d, "deleting", first_deleted_cmd, -1,
-                                       pre->owner, cmd->command, 0);
+                                       pre->owner, cmd->command, 0, FALSE);
           }
           ok = FALSE;
           break;
@@ -1672,7 +1734,7 @@ static void zedit_apply_saved_commands_in_place(zone_rnum znum,
 
       ins_pos = zedit_resolve_insert_pos(zone_table[znum].cmd, is_foreign,
                                          saved, num_saved, k, last_live_pos,
-                                         NULL);
+                                         NULL, NULL);
       free(is_foreign);
       if (ins_pos < 0)
         ins_pos = last_live_pos + 1;
@@ -1851,6 +1913,25 @@ static bool zedit_save_internally(struct descriptor_data *d)
     }
 
     if (OLC(d)->zedit_has_orig_ids) {
+      /* If draft row 0 preserved if_flag == 1 from its live slot, verify that
+       * live slot still exists before save; if concurrently deleted, row 0
+       * will be inserted rather than overwritten in place and must become
+       * unconditional so it cannot be stranded dead at zone index 0. */
+      if (pos > 0 && saved_cmds[0].if_flag) {
+        bool slot_alive = FALSE;
+        if (saved_cmds[0].orig_cmd_id != 0) {
+          int li;
+          for (li = 0; zone_table[OLC_ZNUM(d)].cmd[li].command != 'S'; li++) {
+            if (zone_table[OLC_ZNUM(d)].cmd[li].cmd_id == saved_cmds[0].orig_cmd_id) {
+              slot_alive = TRUE;
+              break;
+            }
+          }
+        }
+        if (!slot_alive)
+          saved_cmds[0].if_flag = 0;
+      }
+
       if (!zedit_check_in_place_conflicts(d, OLC_ZNUM(d),
                                           OLC(d)->zedit_orig_ids,
                                           OLC(d)->zedit_num_orig_ids,
@@ -2586,8 +2667,11 @@ void zedit_parse(struct descriptor_data *d, char *arg)
             write_to_output(d, "Is this command dependent on the success of the previous one? (y/n)\r\n");
             OLC_MODE(d) = ZEDIT_IF_FLAG;
           }
-        } else {	/* 'if-flag' not appropriate. */
-          OLC_CMD(d).if_flag = 0;
+        } else {	/* Draft row 0. */
+          /* A row loaded from live keeps its live slot on save, and that slot
+           * can follow another room's command: preserve its if_flag. */
+          if (!OLC_CMD(d).orig_cmd_id)
+            OLC_CMD(d).if_flag = 0;
           zedit_disp_arg1(d);
         }
       }
