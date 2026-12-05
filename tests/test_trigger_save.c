@@ -47,6 +47,10 @@ void delete_zone_command(struct zone_data *zone, int pos)
 {
   do { zone->cmd[pos] = zone->cmd[pos + 1]; } while (zone->cmd[pos++].command != 'S');
 }
+void delete_live_zone_command(zone_rnum znum, int pos)
+{
+  delete_zone_command(&zone_table[znum], pos);
+}
 void create_world_index(int zone, const char *type) { }
 
 static int save_reference(zone_rnum zone, int type)

@@ -221,6 +221,7 @@ static void zedit_disable_draft_cmd_by_id(zone_rnum znum, unsigned long cmd_id)
       if (cmd->cmd_id == cmd_id && cmd->command != '*') {
         int on_cmd = (editing && cmd_no == OLC_VAL(dsc));
         zedit_disable_command(cmd);
+        OLC(dsc)->zedit_hook_disabled++;
         if (on_cmd) {
           OLC_MODE(dsc) = ZEDIT_MAIN_MENU;
           write_to_output(dsc, "\r\nThat command was removed by a concurrent "
@@ -232,11 +233,81 @@ static void zedit_disable_draft_cmd_by_id(zone_rnum znum, unsigned long cmd_id)
   }
 }
 
+/* Detach cmd_id from draft dependents of cmds[pos] before cmds[pos] is edited
+ * so a subsequent delete cascade for the old live load cannot wipe rows that
+ * now belong to the builder's edited load. */
+static void zedit_detach_dependent_cmd_ids(struct reset_com *cmds, int pos)
+{
+  char old_cmd = cmds[pos].command;
+  int scan = pos + 1;
+  int *del_containers = NULL, num_del = 0, cap_del = 0;
+
+  if (cmds[pos].cmd_id == 0)
+    return;
+
+  if (old_cmd == 'M') {
+    int tmob_owner = TRUE;
+    int tobj_owner = FALSE;
+
+    for (; cmds[scan].command != 'S'; scan++) {
+      char next_cmd = cmds[scan].command;
+
+      if (next_cmd == 'M') {
+        break;
+      } else if (next_cmd == 'G' || next_cmd == 'E') {
+        zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
+        cmds[scan].cmd_id = 0;
+        tmob_owner = FALSE;
+        tobj_owner = TRUE;
+      } else if (next_cmd == 'P' && cmds[scan].if_flag &&
+                 zone_rnum_list_contains(del_containers, num_del,
+                                         cmds[scan].arg3)) {
+        zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
+        cmds[scan].cmd_id = 0;
+        tmob_owner = FALSE;
+        tobj_owner = TRUE;
+      } else if ((next_cmd == 'T' || next_cmd == 'V') &&
+                 ((cmds[scan].arg1 == MOB_TRIGGER && tmob_owner) ||
+                  (cmds[scan].arg1 == OBJ_TRIGGER && tobj_owner))) {
+        cmds[scan].cmd_id = 0;
+      } else if (next_cmd == 'O' || next_cmd == 'P' ||
+                 next_cmd == 'D' || next_cmd == 'R') {
+        tmob_owner = FALSE;
+        tobj_owner = FALSE;
+        num_del = 0;
+      }
+    }
+  } else if (old_cmd == 'O' || old_cmd == 'G' ||
+             old_cmd == 'E' || old_cmd == 'P') {
+    zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[pos].arg1);
+
+    for (; cmds[scan].command != 'S'; scan++) {
+      char next_cmd = cmds[scan].command;
+
+      if (next_cmd == 'T' || next_cmd == 'V') {
+        if (cmds[scan].arg1 == OBJ_TRIGGER)
+          cmds[scan].cmd_id = 0;
+      } else if (next_cmd == 'P' && cmds[scan].if_flag &&
+                 zone_rnum_list_contains(del_containers, num_del,
+                                         cmds[scan].arg3)) {
+        zone_rnum_list_add(&del_containers, &num_del, &cap_del, cmds[scan].arg1);
+        cmds[scan].cmd_id = 0;
+      } else if (next_cmd == '*') {
+        continue;
+      } else {
+        break;
+      }
+    }
+  }
+
+  free(del_containers);
+}
+
 void zedit_setup(struct descriptor_data *d, int room_num)
 {
   struct zone_data *zone;
   struct zone_room_group_state st;
-  int subcmd = 0, count = 0, i;
+  int subcmd = 0, count = 0, cap_orig = 0, i;
 
   genzon_on_live_cmd_deleted = zedit_disable_draft_cmd_by_id;
 
@@ -265,9 +336,15 @@ void zedit_setup(struct descriptor_data *d, int room_num)
   CREATE(zone->cmd, struct reset_com, 1);
   zone->cmd[0].command = 'S';
 
+  free(OLC(d)->zedit_orig_ids);
+  OLC(d)->zedit_orig_ids = NULL;
+  OLC(d)->zedit_num_orig_ids = 0;
+  OLC(d)->zedit_hook_disabled = 0;
+
   /* Add all entries in zone_table that relate to this room, using the shared
    * room-ownership classifier and ensuring every live command carries a
-   * stable cmd_id so concurrent delete cascades reconcile the draft. */
+   * stable cmd_id so concurrent delete cascades reconcile the draft and
+   * saving removes the exact live rows originally loaded. */
   zone_room_group_init(&st);
   while (ZCMD(OLC_ZNUM(d), subcmd).command != 'S') {
     room_rnum owner = zone_room_group_step(&st, &ZCMD(OLC_ZNUM(d), subcmd));
@@ -280,10 +357,16 @@ void zedit_setup(struct descriptor_data *d, int room_num)
       entry = ZCMD(OLC_ZNUM(d), subcmd);
       entry.orig_cmd = '\0';
       add_cmd_to_list(&(zone->cmd), &entry, count);
+      if (OLC(d)->zedit_num_orig_ids >= cap_orig) {
+        cap_orig = cap_orig ? cap_orig * 2 : 16;
+        RECREATE(OLC(d)->zedit_orig_ids, unsigned long, cap_orig);
+      }
+      OLC(d)->zedit_orig_ids[OLC(d)->zedit_num_orig_ids++] = entry.cmd_id;
       count++;
     }
     subcmd++;
   }
+  zone_room_group_free(&st);
 
   OLC_ZONE(d) = zone;
   /*
@@ -665,9 +748,16 @@ static void zedit_save_internally(struct descriptor_data *d)
   }
 
   /* Only rewrite room commands when the builder actually modified commands;
-   * header-only saves leave zone_table[znum].cmd untouched. */
+   * header-only saves leave zone_table[znum].cmd untouched.  When the draft
+   * was populated from live rows, remove those exact source cmd_ids so
+   * concurrent deletes in other rooms cannot shift unrelated commands into or
+   * out of this save. */
   if (OLC_ZONE(d)->age) {
-    remove_room_zone_commands(OLC_ZNUM(d), room_num);
+    if (OLC(d)->zedit_num_orig_ids > 0)
+      remove_zone_commands_by_ids(OLC_ZNUM(d), OLC(d)->zedit_orig_ids,
+                                  OLC(d)->zedit_num_orig_ids);
+    else
+      remove_room_zone_commands(OLC_ZNUM(d), room_num);
 
     /* Now add all the entries in the players descriptor list */
     for (subcmd = 0, pos = 0; MYCMD.command != 'S'; subcmd++) {
@@ -1410,6 +1500,7 @@ void zedit_parse(struct descriptor_data *d, char *arg)
       if (!cmd || (strchr("MOPEDGRTV", cmd) == NULL)) {
         write_to_output(d, "Invalid choice, try again : ");
       } else {
+        zedit_detach_dependent_cmd_ids(OLC_ZONE(d)->cmd, OLC_VAL(d));
         OLC_CMD(d).command = cmd;
         OLC_CMD(d).orig_cmd = '\0';
         OLC_CMD(d).cmd_id = 0;

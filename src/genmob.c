@@ -210,7 +210,7 @@ int delete_mobile(mob_rnum refpt)
           int tobj_owner = FALSE;
           int *del_containers = NULL, num_del = 0, cap_del = 0;
 
-          delete_zone_command(&zone_table[zone], cmd_no);
+          delete_live_zone_command(zone, cmd_no);
           zone_touched = TRUE;
 
           /* Remove dependent G/E, conditional P targeting containers supplied
@@ -225,7 +225,7 @@ int delete_mobile(mob_rnum refpt)
             } else if (next_cmd == 'G' || next_cmd == 'E') {
               zone_rnum_list_add(&del_containers, &num_del, &cap_del,
                                  ZCMD(zone, scan).arg1);
-              delete_zone_command(&zone_table[zone], scan);
+              delete_live_zone_command(zone, scan);
               tmob_owner = FALSE;
               tobj_owner = TRUE;
             } else if (next_cmd == 'P' && ZCMD(zone, scan).if_flag &&
@@ -233,13 +233,13 @@ int delete_mobile(mob_rnum refpt)
                                                ZCMD(zone, scan).arg3)) {
               zone_rnum_list_add(&del_containers, &num_del, &cap_del,
                                  ZCMD(zone, scan).arg1);
-              delete_zone_command(&zone_table[zone], scan);
+              delete_live_zone_command(zone, scan);
               tmob_owner = FALSE;
               tobj_owner = TRUE;
             } else if ((next_cmd == 'T' || next_cmd == 'V') &&
                        ((ZCMD(zone, scan).arg1 == MOB_TRIGGER && tmob_owner) ||
                         (ZCMD(zone, scan).arg1 == OBJ_TRIGGER && tobj_owner))) {
-              delete_zone_command(&zone_table[zone], scan);
+              delete_live_zone_command(zone, scan);
             } else if (next_cmd == 'O' || next_cmd == 'P' ||
                        next_cmd == 'D' || next_cmd == 'R') {
               tmob_owner = FALSE;

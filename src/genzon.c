@@ -33,11 +33,60 @@ void zone_room_group_init(struct zone_room_group_state *st)
   st->mob_room = NOWHERE;
   st->tmob_room = NOWHERE;
   st->tobj_room = NOWHERE;
+  st->obj_rooms = NULL;
+  st->num_obj_rooms = 0;
+  st->cap_obj_rooms = 0;
+}
+
+void zone_room_group_free(struct zone_room_group_state *st)
+{
+  free(st->obj_rooms);
+  st->obj_rooms = NULL;
+  st->num_obj_rooms = 0;
+  st->cap_obj_rooms = 0;
+}
+
+static void zone_room_group_record_obj(struct zone_room_group_state *st,
+                                       int obj_rnum, room_rnum room)
+{
+  int i;
+
+  if (room == NOWHERE)
+    return;
+
+  for (i = 0; i < st->num_obj_rooms; i++) {
+    if (st->obj_rooms[i].obj_rnum == obj_rnum) {
+      st->obj_rooms[i].room = room;
+      return;
+    }
+  }
+
+  if (st->num_obj_rooms >= st->cap_obj_rooms) {
+    int new_cap = st->cap_obj_rooms ? st->cap_obj_rooms * 2 : 16;
+    RECREATE(st->obj_rooms, struct zone_room_group_obj, new_cap);
+    st->cap_obj_rooms = new_cap;
+  }
+  st->obj_rooms[st->num_obj_rooms].obj_rnum = obj_rnum;
+  st->obj_rooms[st->num_obj_rooms].room = room;
+  st->num_obj_rooms++;
+}
+
+static room_rnum zone_room_group_find_obj(const struct zone_room_group_state *st,
+                                          int obj_rnum)
+{
+  int i;
+
+  for (i = 0; i < st->num_obj_rooms; i++) {
+    if (st->obj_rooms[i].obj_rnum == obj_rnum)
+      return st->obj_rooms[i].room;
+  }
+  return NOWHERE;
 }
 
 /* Classify which room owns cmd while mirroring reset_zone()'s mob/tmob/tobj
- * registers so G/E, conditional P, and MOB/OBJ T/V stay grouped with their
- * owning load rather than drifting onto whatever room preceded them. */
+ * registers and container loads so G/E, P (resolved via P.arg3's latest load
+ * room when known), and MOB/OBJ T/V stay grouped with their owning load rather
+ * than drifting onto whatever room preceded them. */
 room_rnum zone_room_group_step(struct zone_room_group_state *st,
                                const struct reset_com *cmd)
 {
@@ -54,27 +103,32 @@ room_rnum zone_room_group_step(struct zone_room_group_state *st,
     st->cmd_room = (room_rnum)cmd->arg3;
     st->tmob_room = NOWHERE;
     st->tobj_room = st->cmd_room;
+    zone_room_group_record_obj(st, cmd->arg1, st->cmd_room);
     return st->cmd_room;
   case 'G':
   case 'E':
     owner = (st->mob_room != NOWHERE) ? st->mob_room : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
+    zone_room_group_record_obj(st, cmd->arg1, owner);
     return owner;
   case 'P':
-    owner = (cmd->if_flag && st->tobj_room != NOWHERE)
-              ? st->tobj_room
-              : st->cmd_room;
+    owner = zone_room_group_find_obj(st, cmd->arg3);
+    if (owner == NOWHERE)
+      owner = (cmd->if_flag && st->tobj_room != NOWHERE)
+                ? st->tobj_room
+                : st->cmd_room;
     st->tmob_room = NOWHERE;
     st->tobj_room = owner;
+    zone_room_group_record_obj(st, cmd->arg1, owner);
     return owner;
   case 'T':
   case 'V':
-    st->cmd_room = (room_rnum)cmd->arg3;
     if (cmd->arg1 == MOB_TRIGGER && st->tmob_room != NOWHERE)
       return st->tmob_room;
     if (cmd->arg1 == OBJ_TRIGGER && st->tobj_room != NOWHERE)
       return st->tobj_room;
+    st->cmd_room = (room_rnum)cmd->arg3;
     return st->cmd_room;
   case 'D':
   case 'R':
@@ -515,6 +569,36 @@ void remove_room_zone_commands(zone_rnum zone, room_rnum room_num)
     else
       subcmd++;
   }
+
+  zone_room_group_free(&st);
+}
+
+void remove_zone_commands_by_ids(zone_rnum zone, const unsigned long *ids, int count)
+{
+  int subcmd = 0;
+
+  if (!ids || count <= 0)
+    return;
+
+  while (zone_table[zone].cmd[subcmd].command != 'S') {
+    unsigned long cid = zone_table[zone].cmd[subcmd].cmd_id;
+    int matched = FALSE;
+
+    if (cid != 0) {
+      int i;
+      for (i = 0; i < count; i++) {
+        if (ids[i] == cid) {
+          matched = TRUE;
+          break;
+        }
+      }
+    }
+
+    if (matched)
+      remove_cmd_from_list(&zone_table[zone].cmd, subcmd);
+    else
+      subcmd++;
+  }
 }
 
 /* Save all the zone_table for this zone to disk.  This function now writes
@@ -809,10 +893,49 @@ int new_command(struct zone_data *zone, int pos)
   return 1;
 }
 
+/* Delete a command from live zone_table[znum] and notify any open zedit drafts
+ * that hold a matching cmd_id. */
+void delete_live_zone_command(zone_rnum znum, int pos)
+{
+  struct zone_data *zone;
+  int subcmd = 0;
+  unsigned long removed_id;
+
+  if (!zone_table || znum == NOWHERE || znum > top_of_zone_table)
+    return;
+
+  zone = &zone_table[znum];
+  while (zone->cmd[subcmd].command != 'S')
+    subcmd++;
+
+  if (pos < 0 || pos >= subcmd)
+    return;
+
+  removed_id = zone->cmd[pos].cmd_id;
+  remove_cmd_from_list(&zone->cmd, pos);
+  if (removed_id != 0 && genzon_on_live_cmd_deleted)
+    genzon_on_live_cmd_deleted(znum, removed_id);
+}
+
 /* Error check user input and then remove command. */
 void delete_zone_command(struct zone_data *zone, int pos)
 {
   int subcmd = 0;
+
+  if (!zone)
+    return;
+
+  /* Check membership by pointer equality rather than relational comparison so
+   * deleting from a separately allocated zedit draft never invokes C UB. */
+  if (zone_table) {
+    zone_rnum znum;
+    for (znum = 0; znum <= top_of_zone_table; znum++) {
+      if (zone == &zone_table[znum]) {
+        delete_live_zone_command(znum, pos);
+        return;
+      }
+    }
+  }
 
   /* Error check to ensure users hasn't given too large an index. */
   while (zone->cmd[subcmd].command != 'S')
@@ -822,17 +945,6 @@ void delete_zone_command(struct zone_data *zone, int pos)
     return;
 
   /* Ok, let's zap it. */
-  if (zone_table && zone >= zone_table &&
-      zone <= zone_table + top_of_zone_table) {
-    zone_rnum znum = (zone_rnum)(zone - zone_table);
-    unsigned long removed_id = zone->cmd[pos].cmd_id;
-
-    remove_cmd_from_list(&zone->cmd, pos);
-    if (removed_id != 0 && genzon_on_live_cmd_deleted)
-      genzon_on_live_cmd_deleted(znum, removed_id);
-    return;
-  }
-
   remove_cmd_from_list(&zone->cmd, pos);
 }
 

@@ -683,19 +683,31 @@ static void redit_renumber_open_editors(struct descriptor_data *d,
                         cleared == 1 ? "y" : "ies",
                         cleared == 1 ? "has" : "have");
     } else if (STATE(dsc) == CON_ZEDIT && OLC_ZONE(dsc) && OLC_ZONE(dsc)->cmd) {
-      /* zedit_setup() loads only the commands for its own room, and the
-       * X / REDIT_DELETE checks refuse to delete that room, so nothing here
-       * can name drnum.  Shift the rest down, mirroring the insertion loop in
-       * redit_save_internally(). */
-      struct reset_com *cmd;
+      /* zedit_setup() loads commands owned by its room, which can include
+       * cross-room MOB_TRIGGER/OBJ_TRIGGER T/V commands whose arg3 names
+       * another room.  The X / REDIT_DELETE checks refuse to delete the room
+       * zedit is open on, so M/O/D/R cannot name drnum, but a cross-room T/V
+       * can; disable it to match delete_room()'s '*' cancellation so
+       * save_zone() cannot index world[drnum] out of bounds. */
+      int cmd_no, dead = 0, on_it = FALSE;
+      int editing = zedit_is_editing_command(OLC_MODE(dsc));
 
-      for (cmd = OLC_ZONE(dsc)->cmd; cmd->command != 'S'; cmd++)
+      for (cmd_no = 0; OLC_ZONE(dsc)->cmd[cmd_no].command != 'S'; cmd_no++) {
+        struct reset_com *cmd = &OLC_ZONE(dsc)->cmd[cmd_no];
         switch (cmd->command) {
         case 'M':
         case 'O':
+          if (cmd->arg3 != (int)NOWHERE && cmd->arg3 > (int)drnum)
+            cmd->arg3--;
+          break;
         case 'T':
         case 'V':
-          if (cmd->arg3 != (int)NOWHERE && cmd->arg3 > (int)drnum)
+          if (cmd->arg3 == (int)drnum) {
+            zedit_disable_command(cmd);
+            dead++;
+            if (editing && cmd_no == OLC_VAL(dsc))
+              on_it = TRUE;
+          } else if (cmd->arg3 != (int)NOWHERE && cmd->arg3 > (int)drnum)
             cmd->arg3--;
           break;
         case 'D':
@@ -706,6 +718,19 @@ static void redit_renumber_open_editors(struct descriptor_data *d,
         default:
           break;
         }
+      }
+
+      if (dead)
+        write_to_output(dsc, "\r\nRoom %d has been deleted; %d reset "
+                             "command%s in the zone you are editing no longer "
+                             "%s anything.\r\n", dvnum, dead,
+                        dead == 1 ? "" : "s", dead == 1 ? "does" : "do");
+      if (on_it) {
+        OLC_MODE(dsc) = ZEDIT_MAIN_MENU;
+        write_to_output(dsc, "That was the command you were editing, so you "
+                             "are back at the zone menu -- press return for "
+                             "it.\r\n");
+      }
     }
   }
 }
